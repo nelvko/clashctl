@@ -17,6 +17,14 @@ _get_bind_addr() {
   printf '%s\n' "$bind_addr"
 }
 
+_resolve_proxy_port() {
+  local port=${1:-0}
+  [ "$port" != 0 ] || port=${2:-0}
+  [[ $port =~ ^[0-9]+$ ]] && [ "${#port}" -le 5 ] || return 1
+  ((10#$port > 0 && 10#$port <= 65535)) || return 1
+  printf '%d\n' "$((10#$port))"
+}
+
 _detect_proxy_port() {
   local mixed_port http_port socks_port
   IFS='|' read -r mixed_port http_port socks_port < <(

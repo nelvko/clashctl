@@ -88,6 +88,22 @@ cmp -s -- "$WORK_DIR/metadata.before" "$CLASH_PROFILES_META" || fail 'direct sta
 assert_runtime '.mode == "direct" and .mixed-port == 7890 and .tun.enable == false' 'default direct runtime is incomplete'
 assert_runtime '(.proxies | length) == 0 and (.proxy-groups | length) == 0' 'default direct runtime contains fake nodes'
 
+# 独立端口为 0 表示关闭；仅回退该协议。缺少可用端口时保留当前终端代理。
+(
+    CLASH_CONFIG_RUNTIME="$WORK_DIR/ports.yaml"
+    for row in '0 0 7890 7890' '0 7892 7890 7892' '7891 0 7891 7890'; do
+        read -r http socks expected_http expected_socks <<<"$row"
+        printf 'port: %s\nsocks-port: %s\nmixed-port: 7890\n' "$http" "$socks" >"$CLASH_CONFIG_RUNTIME"
+        clashon || fail "on rejected independent ports $http/$socks"
+        [ "$http_proxy" = "http://127.0.0.1:$expected_http" ] && [ "$https_proxy" = "$http_proxy" ] &&
+            [ "$all_proxy" = "socks5h://127.0.0.1:$expected_socks" ] || fail "wrong exports for $http/$socks"
+    done
+    prior_http=$http_proxy prior_all=$all_proxy
+    printf 'port: 0\nsocks-port: 0\nmixed-port: 0\n' >"$CLASH_CONFIG_RUNTIME"
+    if clashon >"$WORK_DIR/result" 2>&1; then fail 'on accepted three disabled ports'; fi
+    [ "$http_proxy" = "$prior_http" ] && [ "$all_proxy" = "$prior_all" ] || fail 'failed on changed proxy variables'
+)
+
 : >"$CLASH_CONFIG_BASE"
 _merge_config >"$WORK_DIR/result" 2>&1 || fail 'empty base could not generate a direct runtime'
 [ ! -s "$CLASH_CONFIG_BASE" ] || fail 'direct merge modified an empty base'
