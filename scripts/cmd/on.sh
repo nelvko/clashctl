@@ -44,12 +44,13 @@ set_system_proxy() {
 
     local bind_addr
     bind_addr=$(_get_bind_addr) || return 1
-    if [ -z "$mixed_port" ] && { [ -z "$http_port" ] || [ -z "$socks_port" ]; }; then
+    if ! http_port=$(_resolve_proxy_port "$http_port" "$mixed_port") ||
+        ! socks_port=$(_resolve_proxy_port "$socks_port" "$mixed_port"); then
         _ui_error '运行配置缺少可用的 HTTP 或 SOCKS 代理端口'
         return 1
     fi
-    local http_proxy_addr="http://${auth}${bind_addr}:${http_port:-${mixed_port}}"
-    local socks_proxy_addr="socks5h://${auth}${bind_addr}:${socks_port:-${mixed_port}}"
+    local http_proxy_addr="http://${auth}${bind_addr}:$http_port"
+    local socks_proxy_addr="socks5h://${auth}${bind_addr}:$socks_port"
     local no_proxy_addr="localhost,127.0.0.1,::1"
 
     export http_proxy=$http_proxy_addr

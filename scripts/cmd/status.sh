@@ -143,7 +143,7 @@ _status_dashboard_url() {
     esac
     [ -f "$ui_dir/index.html" ] || return 1
     [[ $controller == *:* ]] || return 1
-    port=$(_status_proxy_port "${controller##*:}") || return 1
+    port=$(_resolve_proxy_port "${controller##*:}") || return 1
     host=$(_status_local_host "${controller%:*}") || return 1
     printf 'http://%s:%s/ui\n' "$host" "$port"
 }
@@ -206,10 +206,10 @@ _status_proxy_addresses() {
         return 0
         ;;
     esac
-    if port=$(_status_proxy_port "$http_port" "$mixed_port"); then
+    if port=$(_resolve_proxy_port "$http_port" "$mixed_port"); then
         http_address="http://${auth_prefix}${host}:${port}"
     fi
-    if port=$(_status_proxy_port "$socks_port" "$mixed_port"); then
+    if port=$(_resolve_proxy_port "$socks_port" "$mixed_port"); then
         socks_address="socks5h://${auth_prefix}${host}:${port}"
     fi
 }
@@ -226,14 +226,6 @@ _status_local_host() {
     case $host in '' | *[!a-zA-Z0-9.:%_-]*) return 1 ;; esac
     case $host in *:*) host="[${host//%/%25}]" ;; esac
     printf '%s\n' "$host"
-}
-
-_status_proxy_port() {
-    local port=${1:-0}
-    [ "$port" != 0 ] || port=${2:-0}
-    [[ $port =~ ^[0-9]+$ ]] && [ "${#port}" -le 5 ] || return 1
-    ((10#$port > 0 && 10#$port <= 65535)) || return 1
-    printf '%d\n' "$((10#$port))"
 }
 
 _status_urlencode() {
