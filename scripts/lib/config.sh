@@ -44,8 +44,9 @@ _proxy_auth_prefix() {
   [ -n "$1" ] || return 0
   local auth
   # 末尾哨兵保留凭据中的尾随换行。
-  auth=$(printf '%s' "$1" | base64 -d && printf '.') || return 1
+  auth=$(printf '%s' "$1" | base64 -d 2>/dev/null && printf '.') || return 1
   auth=${auth%.}
+  [ -n "$auth" ] || return 0
   if [[ $auth == *:* ]]; then
     _proxy_urlencode "${auth%%:*}"
     printf ':'

@@ -30,6 +30,7 @@ YAML
         zsh) args=(-f); entry=clashctl.sh ;;
         fish) args=(--no-config); entry=clashctl.fish ;;
         esac
+        # shellcheck disable=SC2016  # CLASHCTL_ENTRY 由被测 Shell 展开。
         CLASHCTL_ENTRY="$CLASHCTL_HOME/scripts/cmd/$entry" "$shell" "${args[@]}" -c '
             source "$CLASHCTL_ENTRY" && clashctl on >&2 &&
                 printenv http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY
