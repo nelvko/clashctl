@@ -25,6 +25,36 @@ _resolve_proxy_port() {
   printf '%d\n' "$((10#$port))"
 }
 
+_proxy_urlencode() {
+  local LC_ALL=C value=$1 encoded='' character code index
+  for ((index = 0; index < ${#value}; index++)); do
+    character=${value: index:1}
+    case $character in
+    [a-zA-Z0-9._~-]) encoded+=$character ;;
+    *)
+      printf -v code '%%%02X' "'$character"
+      encoded+=$code
+      ;;
+    esac
+  done
+  printf '%s' "$encoded"
+}
+
+_proxy_auth_prefix() {
+  [ -n "$1" ] || return 0
+  local auth
+  # 末尾哨兵保留凭据中的尾随换行。
+  auth=$(printf '%s' "$1" | base64 -d && printf '.') || return 1
+  auth=${auth%.}
+  if [[ $auth == *:* ]]; then
+    _proxy_urlencode "${auth%%:*}"
+    printf ':'
+    auth=${auth#*:}
+  fi
+  _proxy_urlencode "$auth"
+  printf '@'
+}
+
 _detect_proxy_port() {
   local mixed_port http_port socks_port
   IFS='|' read -r mixed_port http_port socks_port < <(
