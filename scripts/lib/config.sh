@@ -123,6 +123,10 @@ _has_proxy_nodes() {
 
 # 未选择订阅时允许直连启动；已选订阅缺失或损坏仍须报错。
 _require_base_config() {
+  if [ "$BIN_YQ" = _missing_yq ]; then
+    _missing_yq
+    return 1
+  fi
   if [ ! -s "$CLASH_CONFIG_BASE" ]; then
     local selected=''
     if [ -e "$CLASH_PROFILES_META" ]; then

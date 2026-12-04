@@ -294,14 +294,14 @@ exit 0
 PROBE
 for shell in bash zsh fish; do
     home_dir="$WORK_DIR/$shell"
-    mkdir -p "$home_dir/bin"
+    mkdir -p "$home_dir/bin" "$home_dir/data"
     cp -a "$REPO_DIR/scripts" "$home_dir/"
     printf '1\n' >"$home_dir/.clashctl-format"
     cp "$WORK_DIR/services.sh" "$home_dir/scripts/lib/zz-test.sh"
     printf 'CLASHCTL_KERNEL=mihomo\n' >"$home_dir/.env"
-    printf '#!/bin/sh\nprintf "7890|||"\n' >"$home_dir/bin/yq"
+    printf 'mixed-port: 7890\n' >"$home_dir/data/runtime.yaml"
     printf '#!/bin/sh\nexit 0\n' >"$home_dir/bin/mihomo"
-    chmod +x "$home_dir/bin/yq" "$home_dir/bin/mihomo"
+    chmod +x "$home_dir/bin/mihomo"
     touch "$home_dir/base-ready"
     probe="$WORK_DIR/probe.sh"
     shell_args=()

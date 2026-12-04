@@ -820,8 +820,8 @@ _install_initialize() {
     fi
 
     if [ "${_INSTALL_EXISTING_COMPLETE:-false}" = true ]; then
-        if [ ! -x "$BIN_YQ" ]; then
-            _install_ui_step '修复缺失的 yq'
+        if [ "$BIN_YQ" = _missing_yq ] || [ ! -x "$BIN_YQ" ]; then
+            _install_ui_step '修复缺失或不兼容的 yq'
             prepare_zip yq || return 1
         fi
         _install_refresh_yq_condition || return 1

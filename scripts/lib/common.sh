@@ -29,25 +29,33 @@ bin_kernel_path() {
 BIN_KERNEL=$(bin_kernel_path)
 BIN_YQ="${BIN_BASE_DIR}/yq"
 
-# 兼容性判定：仅 mikefarah yq v4（发行版打包的 Python yq 是 jq 语法，不兼容）。
-# 成功输出系统 yq 路径，不兼容/未安装时返回非零。
-_get_system_yq() {
-    local yq_path
-    command -v yq >/dev/null 2>&1 || return 1
-    case $(yq --version 2>&1) in
+_yq_is_compatible() {
+    local result
+    [ -x "$1" ] || return 1
+    case $("$1" --version </dev/null 2>&1) in
     *mikefarah*v4.*) ;;
     *) return 1 ;;
     esac
+    # 直接验证配置合并依赖的表达式注释、with 和 any_c；早期 v4 也有相同的版本标识。
+    result=$("$1" eval-all -ne '# runtime merge
+        [1] | with(.[]; . = 2) | any_c(. == 2)' </dev/null 2>/dev/null) && [ "$result" = true ]
+}
+
+_get_system_yq() {
+    local yq_path
     yq_path=$(command -v yq) || return 1
+    _yq_is_compatible "$yq_path" || return 1
     printf '%s\n' "$yq_path"
 }
 
-# 本地未下载 yq 时复用系统兼容副本；bin/yq 一旦存在即优先——
-# 系统 yq 日后被移除，重跑安装会重新下载（自愈）
-if [ ! -x "$BIN_YQ" ] && _system_yq=$(_get_system_yq); then
-    BIN_YQ=$_system_yq
+_missing_yq() {
+    printf '缺少兼容的 mikefarah yq v4，请运行 bash "%s/install.sh" --home "%s" 修复。\n' "$CLASHCTL_HOME" "$CLASHCTL_HOME" >&2
+    return 1
+}
+
+if ! _yq_is_compatible "$BIN_YQ"; then
+    BIN_YQ=$(_get_system_yq) || BIN_YQ=_missing_yq
 fi
-unset -v _system_yq
 BIN_SUBCONVERTER_DIR="${BIN_BASE_DIR}/subconverter"
 BIN_SUBCONVERTER="${BIN_SUBCONVERTER_DIR}/subconverter"
 BIN_SUBCONVERTER_CONFIG="$BIN_SUBCONVERTER_DIR/pref.yml"
