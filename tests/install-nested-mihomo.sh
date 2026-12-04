@@ -47,28 +47,7 @@ cleanup_hook() {
 }
 
 mkdir -p "$WORK_DIR/bin" "$HOME" "$NESTED_SOURCE"
-cat >"$WORK_DIR/kernel.c" <<'C'
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-
-int main(int argc, char **argv) {
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "-v")) {
-            puts("Mihomo Meta v1.19.27 linux fixture");
-            return 0;
-        }
-        if (!strcmp(argv[i], "-t")) return 0;
-    }
-    const char *tail = "/bin/mihomo";
-    size_t size = strlen(argv[0]), tail_size = strlen(tail);
-    if (getenv("NESTED_FAIL_FLAT_START") && size >= tail_size &&
-        !strcmp(argv[0] + size - tail_size, tail)) return 86;
-    for (;;) pause();
-}
-C
-cc -Wall -Wextra -Werror -O2 -o "$WORK_DIR/kernel" "$WORK_DIR/kernel.c"
+cc -Wall -Wextra -Werror -O2 -o "$WORK_DIR/kernel" "$TEST_DIR/fixtures/mihomo.c"
 
 # Copy tracked working-tree files, including the implementation under test.
 "$REAL_GIT" -C "$REPO_DIR" ls-files -z >"$WORK_DIR/source-files"
@@ -241,7 +220,7 @@ start)
     pid=$!
     if ! _service_process_record_create "$record" "$pid" "${args[0]}" "${args[@]}"; then
         kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-        if [ "${NESTED_FAIL_FLAT_START:-0}" = 1 ] && [ "${args[0]}" = "$CLASHCTL_HOME/bin/mihomo" ]; then
+        if [ -f "${args[0]}.fail-start" ]; then
             : >"$NESTED_UNIT_DIR/failed"
             : >"$NESTED_UNIT_DIR/start-failed"
         fi
@@ -517,7 +496,8 @@ for method in git archive; do
     make_nested_install "$method" "$home"
     start_nested_kernel "$home"
     snapshot_data "$home" >"$WORK_DIR/start-$method.before"
-    if NESTED_FAIL_FLAT_START=1 run_upgrade "$method" "$home" >"$WORK_DIR/start-$method.out" 2>&1; then
+    : >"$home/bin/mihomo.fail-start"
+    if run_upgrade "$method" "$home" >"$WORK_DIR/start-$method.out" 2>&1; then
         fail "$method startup failure was accepted"
     fi
     assert_restored_report "$WORK_DIR/start-$method.out"
@@ -710,7 +690,8 @@ directory="$WORK_DIR/native-start-failed-unit"
 make_native_install "$home" "$directory"
 NESTED_UNIT_DIR="$directory" systemctl start mihomo
 snapshot_data "$home" >"$WORK_DIR/native-start-failed.before"
-if NESTED_UNIT_DIR="$directory" NESTED_FAIL_FLAT_START=1 run_upgrade archive "$home" \
+: >"$home/bin/mihomo.fail-start"
+if NESTED_UNIT_DIR="$directory" run_upgrade archive "$home" \
     >"$WORK_DIR/native-start-failed.out" 2>&1; then fail 'native startup failure was accepted'; fi
 assert_restored_report "$WORK_DIR/native-start-failed.out"
 [ -e "$directory/start-failed" ] || fail 'native startup failure injection was not reached'
@@ -843,7 +824,8 @@ for historical in 67ce07f:git:bash 67ce07f:archive:bash a33e3c3:git:zsh \
         start_nested_kernel "$home"
         binary_hash=$(sha256sum "$home/bin/mihomo/mihomo" | cut -d ' ' -f1)
         if [ "$revision-$method" = cb609e8-archive ]; then
-            if NESTED_FAIL_FLAT_START=1 CLASHCTL_HOME="$home" bash -c '
+            : >"$home/bin/mihomo.fail-start"
+            if CLASHCTL_HOME="$home" bash -c '
                 . "$CLASHCTL_HOME/scripts/cmd/clashctl.sh" || exit 97
                 if clashctl update; then exit 98; fi
                 clashctl status && clashctl log && clashctl off || exit 99
@@ -857,7 +839,7 @@ for historical in 67ce07f:git:bash 67ce07f:archive:bash a33e3c3:git:zsh \
             assert_eq new "$(cat "$home/fixture-version")" 'failed bridge retained the already deployed source'
             assert_recorded_kernel "$home" mihomo/mihomo
             # Zsh 只加载安装函数以保留诊断命令，不能误执行安装入口或留下跳过迁移的开关。
-            NESTED_FAIL_FLAT_START=1 CLASHCTL_HOME="$home" zsh -c '
+            CLASHCTL_HOME="$home" zsh -c '
                 if . "$CLASHCTL_HOME/scripts/cmd/clashctl.sh"; then exit 97; fi
                 [ "${CLASHCTL_INSTALL_RUNNING:-}" != 1 ] || exit 98
                 clashctl status && clashctl log && clashctl off
@@ -867,6 +849,7 @@ for historical in 67ce07f:git:bash 67ce07f:archive:bash a33e3c3:git:zsh \
             assert_absent "$home/.clashctl-format" 'failed Zsh bridge marked completion'
             assert_recorded_kernel "$home" mihomo/mihomo
             # 使用已落位的新版安装器重试，不再次依赖旧 updater。
+            rm -- "$home/bin/mihomo.fail-start"
             CLASHCTL_HOME="$home" bash "$home/install.sh" --home "$home" >"$WORK_DIR/bridge-retry.out" 2>&1 || {
                 cat "$WORK_DIR/bridge-retry.out"; fail 'failed old bridge could not retry';
             }

@@ -123,6 +123,10 @@ _has_proxy_nodes() {
 
 # 未选择订阅时允许直连启动；已选订阅缺失或损坏仍须报错。
 _require_base_config() {
+  if [ "$BIN_YQ" = _missing_yq ]; then
+    _missing_yq
+    return 1
+  fi
   if [ ! -s "$CLASH_CONFIG_BASE" ]; then
     local selected=''
     if [ -e "$CLASH_PROFILES_META" ]; then
@@ -186,7 +190,7 @@ _merge_config() {
 
 _build_runtime_config() {
   # shellcheck disable=SC2016
-  "$BIN_YQ" eval-all '
+  CLASHCTL_KERNEL=${CLASHCTL_KERNEL:-mihomo} "$BIN_YQ" eval-all '
       ########################################
       #              Load Files              #
       ########################################
@@ -201,11 +205,16 @@ _build_runtime_config() {
       $runtime |
 
       ########################################
-      #        Tun DNS fallback              #
+      #                 Tun                  #
       ########################################
+      (((.tun.enable // false) == true)) as $tunOn |
+      # 没拿到全局 IPv6 地址时，严格路由会拒绝发往链路本地地址的 DHCPv6 应答。
+      with(select($tunOn and .tun.strict-route == true and strenv(CLASHCTL_KERNEL) == "mihomo" and
+                  ((.tun.route-exclude-address // []) | any_c(. == "fe80::/10") | not));
+        .tun.route-exclude-address += ["fe80::/10"]
+      ) |
       # DNS 默认不接管，仅在 Tun 开启且无任何 dns 配置时补
       # 最小骨架，避免 dns-hijack 劫持的查询收到 SERVFAIL。
-      (((.tun.enable // false) == true)) as $tunOn |
       (select($tunOn and ((.dns // {}) | keys | length) == 0) | .dns = {
         "enable": true,
         "listen": "0.0.0.0:1053",

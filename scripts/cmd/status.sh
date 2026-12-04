@@ -265,9 +265,10 @@ _status_render() {
         labels+=('' 'PID' '主配置' '运行配置' '日志')
         values+=('' "$verbose_pid" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_RUNTIME" "$log_location")
     fi
-    local index label value columns=${COLUMNS:-} size styled=0 color utf8=0
-    case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in *UTF-8* | *UTF8* | *utf-8* | *utf8*) utf8=1 ;; esac
-    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ "$utf8" -eq 1 ]; then
+    local index label value columns=${COLUMNS:-} size styled=0 color rule_codepoint
+    # 按当前字符集解码标题横线，en_IN 等 UTF-8 locale 的名称没有编码后缀。
+    printf -v rule_codepoint '%d' "'─"
+    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && ((rule_codepoint == 0x2500)); then
         case $columns in
         '' | *[!0-9]*)
             # 保存 stdout 的终端描述符，兼容 stdin 重定向及无控制终端的 PTY。

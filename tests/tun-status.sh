@@ -9,16 +9,8 @@ mkdir -p "$CLASHCTL_HOME/"{scripts,bin,data}
 cp -r "$REPO_DIR/scripts/"{lib,cmd} "$CLASHCTL_HOME/scripts/"
 printf '1\n' >"$CLASHCTL_HOME/.clashctl-format"
 printf 'CLASHCTL_KERNEL=mihomo\nINIT_TYPE=nohup\n' >"$CLASHCTL_HOME/.env"
-printf 'false\n' >"$CLASHCTL_HOME/data/runtime.yaml"
-cat >"$CLASHCTL_HOME/bin/yq" <<'EOF'
-#!/usr/bin/env bash
-case "$*" in
-*'.tun.device'*) printf 'ct-test\n' ;;
-*'.tun.enable == true'*) grep -qx true "${@: -1}" ;;
-*) exit 1 ;;
-esac
-EOF
-chmod +x "$CLASHCTL_HOME/bin/yq"
+printf 'tun: {enable: false, device: ct-test}\n' >"$CLASHCTL_HOME/data/runtime.yaml"
+cp "$CLASHCTL_HOME/data/runtime.yaml" "$CLASHCTL_HOME/data/mixin.yaml"
 cat >"$CLASHCTL_HOME/scripts/lib/zz-test.sh" <<'EOF'
 _operation_lock_base() { printf '%s\n' "$CLASHCTL_HOME/data"; }
 _require_base_config() { :; }
@@ -84,7 +76,7 @@ rm -- "$CLASHCTL_HOME/no-carrier"
 touch "$CLASHCTL_HOME/api-unavailable"
 expect_off 'unprivileged status accepted unavailable ownership and API'
 rm -- "$CLASHCTL_HOME/regular-user"
-printf 'true\n' >"$CLASH_CONFIG_RUNTIME"
+printf 'tun: {enable: true, device: ct-test}\n' >"$CLASH_CONFIG_RUNTIME"
 clashctl tun >/dev/null || fail 'verified root ownership required a working API'
 rm -- "$CLASHCTL_HOME/api-unavailable"
 
