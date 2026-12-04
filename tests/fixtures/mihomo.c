@@ -1,6 +1,8 @@
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int main(int argc, char **argv) {
@@ -11,9 +13,11 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(argv[i], "-t")) return 0;
     }
-    const char *tail = "/bin/mihomo";
-    size_t size = strlen(argv[0]), tail_size = strlen(tail);
-    if (getenv("NESTED_FAIL_FLAT_START") && size >= tail_size &&
-        !strcmp(argv[0] + size - tail_size, tail)) return 86;
+    char *marker;
+    struct stat info;
+    if (argc < 1 || asprintf(&marker, "%s.fail-start", argv[0]) < 0) return 1;
+    int fail_start = stat(marker, &info) == 0;
+    free(marker);
+    if (fail_start) return 86;
     for (;;) pause();
 }
