@@ -221,17 +221,6 @@ _archive_is_valid() {
     esac
 }
 
-_managed_directory_is_safe() {
-    local path=$1 owner mode
-
-    [ -d "$path" ] && [ ! -L "$path" ] || return 1
-    owner=$(stat -c %u -- "$path" 2>/dev/null) || return 1
-    mode=$(stat -c %a -- "$path" 2>/dev/null) || return 1
-    [ "$owner" -eq "$(id -u)" ] &&
-        [ $((8#$mode & 0700)) -eq $((8#700)) ] &&
-        [ $((8#$mode & 0022)) -eq 0 ]
-}
-
 _managed_directory_prepare() {
     local path=$1 mode=${2:-0755}
 
@@ -772,7 +761,7 @@ _component_prepare_subconverter() {
 }
 
 _component_prepare_ui() {
-    local archive=$1 stage=$2
+    local archive=$1 stage=$2 layout=${3:-dist}
     local extract_dir="$stage/ui.extract"
     local candidate="$extract_dir/dist" unexpected
 
@@ -782,12 +771,90 @@ _component_prepare_ui() {
         /usr/bin/install -d -m 0700 -- "$extract_dir" || return 1
         _component_extract_tar "$archive" "$extract_dir" || return 1
     fi
-    unexpected=$(find "$extract_dir" -mindepth 1 -maxdepth 1 \
-        ! -name dist -print -quit 2>/dev/null) || return 1
-    [ -z "$unexpected" ] && [ -d "$candidate" ] && [ ! -L "$candidate" ] || return 2
+    if [ "$layout" = custom ]; then
+        # 自定义面板可为平铺的静态站点，或套一层任意名称的目录。
+        candidate=$extract_dir
+        if [ ! -f "$candidate/index.html" ]; then
+            local -a dirs=("$extract_dir"/*)
+            [ "${#dirs[@]}" -eq 1 ] || return 2
+            candidate=${dirs[0]}
+        fi
+    else
+        unexpected=$(find "$extract_dir" -mindepth 1 -maxdepth 1 \
+            ! -name dist -print -quit 2>/dev/null) || return 1
+        [ -z "$unexpected" ] || return 2
+    fi
+    [ -d "$candidate" ] && [ ! -L "$candidate" ] || return 2
     [ -f "$candidate/index.html" ] && [ ! -L "$candidate/index.html" ] || return 2
     _component_normalize_public_tree "$candidate" || return 1
+    if [ "$layout" = custom ]; then
+        /bin/mv -T -- "$candidate" "$stage/ready" || return 1
+    fi
 }
+
+_ui_installable() {
+    local dir=$1 other
+    _ui_safe_dir "$dir" || return 1
+    [ -e "$dir" ] || return 0
+    other=$(find "$dir" -mindepth 1 ! \( -name .clashctl-pending -type d -empty \) -print -quit) || return 1
+    [ -z "$other" ] || { _ui_error '面板目录已有其他文件，已取消下载'; return 1; }
+}
+
+# 按需安装只填充空目录。不能通过 /upgrade/ui 更新，运行中内核使用的可能是另一个目录。
+_provision_ui() (
+    local target=$1 ui_dir ui_name ui_default ui_tun stage url snapshot='' ZIP_UI='' rc=0
+    umask 077
+    _managed_directory_is_safe "$CLASH_RESOURCES_DIR" && _ui_installable "$target" || return 1
+    stage=$(mktemp -d "$CLASH_RESOURCES_DIR/.components.XXXXXX") || return 1
+    trap 'trap "" HUP INT TERM; _ui_lock_release || true; command rm -rf -- "$stage"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    if [ -f "$CLASH_CONFIG_RUNTIME" ]; then
+        snapshot=$(sha256sum <"$CLASH_CONFIG_RUNTIME") || return 1
+    fi
+    _ui_config "$CLASH_CONFIG_RUNTIME" || return 1
+    [ "$ui_dir" = "$target" ] && [ "$ui_default" != disabled ] || return 1
+    if [ "$ui_default" = true ]; then
+        download_zip ui || return 1
+        _component_prepare_ui "$ZIP_UI" "$stage" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            [ "$rc" -ne 2 ] || _component_discard_invalid_cache ui "$ZIP_UI"
+            _ui_error '准备默认面板失败'
+            return 1
+        fi
+        /bin/mv -T -- "$stage/ui.extract/dist" "$stage/ready" || return 1
+    else
+        url=$("$BIN_YQ" -r '.external-ui-url // "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip"' "$CLASH_CONFIG_RUNTIME") || return 1
+        if [[ ! $url =~ ^https?:// || $url == *[[:cntrl:]]* || $url == *\"* || $url == *\\* ]] ||
+            ! printf 'url = "%s"\n' "$url" | curl -q -fsL --proto '=http,https' --proto-redir '=http,https' \
+                --connect-timeout 8 --max-time 60 --output "$stage/panel.zip" --config - 2>/dev/null ||
+            ! _component_prepare_ui "$stage/panel.zip" "$stage" custom 2>/dev/null; then
+            _ui_error '自定义面板下载或解压失败，请检查 external-ui-url 和归档中的 index.html'
+            return 1
+        fi
+    fi
+    _component_public_tree_is_safe "$stage/ready" || return 1
+    _ui_lock_acquire || return 1
+    if [ -e "$CLASH_CONFIG_RUNTIME" ] || [ -n "$snapshot" ]; then
+        [ -f "$CLASH_CONFIG_RUNTIME" ] && [ -n "$snapshot" ] &&
+            [ "$(sha256sum <"$CLASH_CONFIG_RUNTIME")" = "$snapshot" ] || {
+            _ui_error '下载期间配置已变更，请重试'
+            return 1
+        }
+    fi
+    _ui_installable "$target" || return 1
+    (umask 022; mkdir -p -- "$target") || return 1
+    trap '' HUP INT TERM
+    if [ -d "$target/.clashctl-pending" ]; then
+        rmdir -- "$target/.clashctl-pending" || return 1
+    fi
+    if ! /bin/mv -T -- "$stage/ready" "$target"; then
+        [ "$ui_tun" != true ] || mkdir -m 0700 -- "$target/.clashctl-pending" 2>/dev/null || true
+        _ui_error '安装面板失败，请重试'
+        return 1
+    fi
+)
 
 # 使用 _install_component 子 shell 的局部状态，只恢复正在替换的组件。
 _component_cleanup() {

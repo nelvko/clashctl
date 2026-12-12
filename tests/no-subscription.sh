@@ -110,7 +110,11 @@ assert_runtime 'has("dns") | not' 'direct mode received an unsolicited DNS liste
     fi
     [ -d "$ui_dir/.clashctl-pending" ] || fail 'failed runtime replacement removed the previous TUN marker'
     _merge_config
-    [ -z "$(find "$ui_dir" -mindepth 1 -print -quit)" ] || fail 'custom UI download was blocked'
+    [ -d "$ui_dir/.clashctl-pending" ] || fail 'custom URL started a blocking TUN download'
+    assert_runtime '.external-ui-url == "https://example.invalid/panel.zip"' 'custom UI URL changed'
+    "$TEST_YQ" -i '.tun.enable = false' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    [ -z "$(find "$ui_dir" -mindepth 1 -print -quit)" ] || fail 'non-TUN UI download was blocked'
     "$TEST_YQ" '.tun.enable = true' "$REPO_DIR/resources/mixin.yaml.example" >"$CLASH_CONFIG_MIXIN"
     if PATH="$WORK_DIR/fail-mv:$PATH" _merge_config 2>/dev/null; then
         fail 'failed TUN publication was ignored'
@@ -123,11 +127,22 @@ assert_runtime 'has("dns") | not' 'direct mode received an unsolicited DNS liste
     rmdir "$ui_dir" || fail 'TUN marker survived a return to normal startup'
     "$TEST_YQ" -i '.tun.enable = true | .external-ui = "custom"' "$CLASH_CONFIG_MIXIN"
     _merge_config
-    [ ! -e "$ui_dir" ] && [ ! -e "$CLASH_RESOURCES_DIR/custom" ] || fail 'custom UI path was modified'
+    [ ! -e "$ui_dir" ] && [ -d "$CLASH_RESOURCES_DIR/custom/.clashctl-pending" ] ||
+        fail 'custom UI path was not deferred'
+    "$TEST_YQ" -i '.external-ui = "./custom/" | .external-ui-name = "web dashboard/"' "$CLASH_CONFIG_MIXIN"
+    chmod 0777 "$CLASH_RESOURCES_DIR/custom"
+    if _merge_config 2>/dev/null; then fail 'trusted a writable parent directory'; fi
+    [ ! -e "$CLASH_RESOURCES_DIR/custom/web dashboard" ] || fail 'created UI under unsafe parent'
+    chmod 0755 "$CLASH_RESOURCES_DIR/custom"
+    _merge_config
+    [ -d "$CLASH_RESOURCES_DIR/custom/web dashboard/.clashctl-pending" ] || fail 'named UI was not deferred'
+    "$TEST_YQ" -i 'del(.external-ui-name) | .external-ui = "../outside"' "$CLASH_CONFIG_MIXIN"
+    if _merge_config 2>/dev/null; then fail 'UI path escaped resources'; fi
+    [ ! -e "$CLASHCTL_HOME/outside" ] || fail 'created UI path outside resources'
     "$TEST_YQ" -i '.external-ui = "dist"' "$CLASH_CONFIG_MIXIN"
     mkdir "$WORK_DIR/outside"
     ln -s "$WORK_DIR/outside" "$ui_dir"
-    _merge_config
+    if _merge_config 2>/dev/null; then fail 'accepted an empty UI symlink'; fi
     [ -z "$(find "$WORK_DIR/outside" -mindepth 1 -print -quit)" ] || fail 'UI preparation followed a symlink'
     rm -- "$ui_dir"
     # 等锁时安装失败，恢复的旧 dist 可能是链接。持锁后必须重新判断。
@@ -135,7 +150,7 @@ assert_runtime 'has("dns") | not' 'direct mode received an unsolicited DNS liste
         real_lock=$(declare -f _ui_lock_acquire)
         eval "${real_lock/_ui_lock_acquire/_original_ui_lock}"
         _ui_lock_acquire() { _original_ui_lock && ln -s "$WORK_DIR/outside" "$ui_dir"; }
-        _merge_config
+        if _merge_config 2>/dev/null; then fail 'accepted a symlink restored while waiting'; fi
     )
     [ -L "$ui_dir" ] && [ -z "$(find "$WORK_DIR/outside" -mindepth 1 -print -quit)" ] ||
         fail 'UI preparation followed a symlink restored while waiting for the lock'

@@ -131,21 +131,21 @@ _status_tun_label() {
 }
 
 _status_dashboard_url() {
-    local values controller ui_dir host port
+    local values controller ui_dir ui_name host port
     values=$("$BIN_YQ" -er 'select(tag == "!!map") |
-        [.external-controller // "", .external-ui // ""] | @tsv' "$CLASH_CONFIG_RUNTIME" 2>/dev/null) || return 1
+        [.external-controller // "", .external-ui // "", .external-ui-name // ""] | @tsv' "$CLASH_CONFIG_RUNTIME" 2>/dev/null) || return 1
     values=${values//$'\t'/$'\x1f'}
-    IFS=$'\x1f' read -r controller ui_dir <<<"$values"
+    IFS=$'\x1f' read -r controller ui_dir ui_name <<<"$values"
     [ -n "$controller" ] && [ -n "$ui_dir" ] || return 1
     case $ui_dir in
     /*) ;;
     *) ui_dir="$CLASH_RESOURCES_DIR/$ui_dir" ;;
     esac
-    [ -f "$ui_dir/index.html" ] || return 1
+    [ -f "$ui_dir/${ui_name:+$ui_name/}index.html" ] || return 1
     [[ $controller == *:* ]] || return 1
     port=$(_resolve_proxy_port "${controller##*:}") || return 1
     host=$(_status_local_host "${controller%:*}") || return 1
-    printf 'http://%s:%s/ui\n' "$host" "$port"
+    printf 'http://%s:%s%s\n' "$host" "$port" "$(_ui_route "$ui_name")"
 }
 
 _status_subscription_label() {

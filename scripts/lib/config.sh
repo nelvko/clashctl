@@ -211,29 +211,81 @@ _ui_lock_release() {
   _directory_lock_release "$CLASHCTL_HOME/.ui.lock.d" "$_DIRECTORY_LOCK_PID" "$_DIRECTORY_LOCK_TOKEN"
 }
 
+# 与 Mihomo 一致，external-ui-name 是下载目录的子路径。由调用者声明这四个局部变量。
+_ui_config() {
+  local values
+  if [ ! -s "$1" ] || [ "${CLASHCTL_KERNEL:-mihomo}" != mihomo ]; then
+    ui_dir="$CLASH_RESOURCES_DIR/dist" ui_name='' ui_default=true ui_tun=false
+    return 0
+  fi
+  values=$("$BIN_YQ" -r '
+    [.tun.enable // false,
+     (.external-ui == "dist" and (.external-ui-name // "") == "" and
+      .external-ui-url == "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"),
+     .external-ui // "", .external-ui-name // ""] | @tsv
+  ' "$1") || return 1
+  IFS=$'\x1f' read -r ui_tun ui_default ui_dir ui_name <<<"${values//$'\t'/$'\x1f'}"
+  [ -n "$ui_dir$ui_name" ] || return 0
+  [ -n "$ui_dir" ] || { ui_dir=ui; ui_default=disabled; }
+  [[ $ui_dir == /* ]] || ui_dir="$CLASH_RESOURCES_DIR/$ui_dir"
+  if [ -n "$ui_name" ]; then
+    [[ /$ui_name/ != */../* && $ui_name != /* ]] || return 1
+    ui_name=$(realpath -ms -- "/$ui_name") || return 1
+    ui_name=${ui_name#/}
+  fi
+  ui_dir=$(realpath -ms -- "$ui_dir${ui_name:+/$ui_name}") || return 1
+}
+
+_ui_safe_dir() {
+  local dir=$1 root=$CLASH_RESOURCES_DIR
+  [[ $dir == "$root/"* && $dir != *\\* && $dir != *[[:cntrl:]]* ]] || {
+    _errorcat '面板目录必须位于 resources 下'
+    return 1
+  }
+  while :; do
+    if [ -e "$dir" ] || [ -L "$dir" ] || [ "$dir" = "$root" ]; then
+      _managed_directory_is_safe "$dir" || {
+        _errorcat '面板路径含符号链接、属主不符或其他用户可写的目录'
+        return 1
+      }
+    fi
+    [ "$dir" != "$root" ] || return 0
+    dir=${dir%/*}
+  done
+}
+
+_ui_route() {
+  local name
+  [ -n "$1" ] || { printf /ui; return; }
+  name=$(_proxy_urlencode "${1%/}")
+  printf '/ui/%s/' "${name//%2F//}"
+}
+
 # Mihomo 在 TUN 生效后同步下载空目录的 UI，下载结束前退出不会清理策略路由。
-# 仅为默认面板预留空目录，首次 clashctl ui 仍按 index.html 判断并安装。
+# 仅占用空目录，下载延迟到 clashctl ui。保留原 URL 和内核的 UI 路由。
 _publish_runtime_config() (
-  local candidate=$1 dir="$CLASH_RESOURCES_DIR/dist" defer='' entry created=false
-  if [ "${CLASHCTL_KERNEL:-mihomo}" = mihomo ] && [ ! -e "$dir/index.html" ]; then
+  local candidate=$1 ui_dir='' ui_name ui_default ui_tun defer='' entry created=false
+  if [ "${CLASHCTL_KERNEL:-mihomo}" = mihomo ]; then
+    _ui_config "$candidate" || return 1
+  fi
+  local dir=$ui_dir
+  if [ -n "$dir" ] && [ ! -f "$dir/index.html" ]; then
     trap 'trap "" HUP INT TERM; _ui_lock_release' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
     _ui_lock_acquire || return 1
     # 等锁时旧目录可能被恢复为符号链接，必须在锁内判断。
-    if [ ! -L "$CLASH_RESOURCES_DIR" ] && [ ! -L "$dir" ] && [ ! -e "$dir/index.html" ]; then
-      defer=$("$BIN_YQ" '
-        .tun.enable == true and .external-ui == "dist" and (.external-ui-name // "") == "" and
-        .external-ui-url == "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"
-      ' "$candidate") || return 1
+    if [ ! -f "$dir/index.html" ] && { [ "$ui_tun" = true ] || [ -d "$dir/.clashctl-pending" ]; }; then
+      _ui_safe_dir "$dir" || return 1
+      defer=$ui_tun
     fi
   fi
 
   # 仅影响发布子进程，避免改名成功后被中断，调用方却按失败回滚。
   trap '' INT TERM HUP
   if [ "$defer" = true ]; then
-    mkdir -p -m 0755 -- "$dir" || return 1
+    (umask 022; mkdir -p -m 0755 -- "$dir") || return 1
     entry=$(find "$dir" -mindepth 1 -print -quit) || return 1
     if [ -z "$entry" ] && mkdir -m 0700 -- "$dir/.clashctl-pending"; then
       created=true
@@ -246,7 +298,7 @@ _publish_runtime_config() (
     [ "$created" = false ] || rmdir -- "$dir/.clashctl-pending" 2>/dev/null || true
     return 1
   fi
-  # 仅在新配置已发布后解除旧占位。自定义来源或非 TUN 启动仍由内核下载。
+  # 仅在非 TUN 配置发布成功后恢复内核的自动下载。
   if [ "$defer" = false ] && [ -d "$dir/.clashctl-pending" ]; then
     rmdir -- "$dir/.clashctl-pending" 2>/dev/null || true
   fi

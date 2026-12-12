@@ -636,6 +636,17 @@ for shell in ('bash', 'zsh', 'fish'):
         configure(**{'mixed-port': 7890, 'external-controller': '127.0.0.1:9090', 'external-ui': str(ui_dir)})
         out, _, _ = run(shell)
         field(out, 'Web 面板', 'http://127.0.0.1:9090/ui')
+        configure(**{'mixed-port': 7890, 'external-controller': '127.0.0.1:9090',
+                     'external-ui': 'dist', 'external-ui-name': 'board one/'})
+        out, _, _ = run(shell)
+        assert 'Web 面板' not in out, out
+        named = ui_dir / 'board one'
+        named.mkdir()
+        (named / 'index.html').touch()
+        out, _, _ = run(shell)
+        field(out, 'Web 面板', 'http://127.0.0.1:9090/ui/board%20one/')
+        (named / 'index.html').unlink()
+        named.rmdir()
     finally:
         (ui_dir / 'index.html').unlink()
 

@@ -583,6 +583,17 @@ _write_fish_rc() {
     fi
 }
 
+_managed_directory_is_safe() {
+    local path=$1 owner mode
+
+    [ -d "$path" ] && [ ! -L "$path" ] || return 1
+    owner=$(stat -c %u -- "$path" 2>/dev/null) || return 1
+    mode=$(stat -c %a -- "$path" 2>/dev/null) || return 1
+    [ "$owner" -eq "$(id -u)" ] &&
+        [ $((8#$mode & 0700)) -eq $((8#700)) ] &&
+        [ $((8#$mode & 0022)) -eq 0 ]
+}
+
 # UI 和订阅转换器沿用按需下载。
 _ci_provision() (
     if ! _clashctl_in_bash; then
@@ -596,5 +607,9 @@ _ci_provision() (
     trap 'exit 129' HUP
     operation_lock_acquire || return 1
     . "$CLASHCTL_SRC/scripts/preflight.sh" || return 1
-    prepare_zip "$1"
+    if [ "$1" = ui ]; then
+        _provision_ui "$2"
+    else
+        prepare_zip "$1"
+    fi
 )

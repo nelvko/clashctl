@@ -18,7 +18,9 @@
 - `--service systemd-user` 需要可用的用户级 systemd。普通代理可随登录启动。启用 TUN 后，用户单元会跳过这份配置。系统重启后需要手动启动并授权特权进程，例如执行 `clashctl start`。
 - `--service nohup` 支持后台运行，不提供开机自启和异常自动重启。
 
-更新当前订阅会重新应用配置，保留 Mixin 里的 TUN 设置。默认面板尚未安装时，TUN 启动会跳过面板下载，首次运行 `clashctl ui` 时再安装。自定义面板来源仍由内核处理。
+更新当前订阅会重新应用配置，保留 Mixin 里的 TUN 设置。开启 TUN 时，尚未安装的面板延迟到首次运行 `clashctl ui` 再下载，避免网络阻塞干扰内核退出和路由清理。
+
+自定义面板请在 Mixin 中设置 `external-ui` 和 `external-ui-url`。使用可信的 HTTP(S) 来源，归档应为 ZIP 或 tar.gz，根目录或唯一一层子目录中应包含 `index.html`。安装目录位于 `resources` 下，不能经过符号链接。指定 `external-ui-name` 时会在其下使用同名子目录。安装只填充空目录，下载失败可重试。
 
 ## 编辑 Mixin
 
