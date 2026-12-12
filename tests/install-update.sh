@@ -200,7 +200,9 @@ cat >"$WORK_DIR/bin/git" <<'STUB'
 args=()
 for arg in "$@"; do
     case $arg in
-    *github.com/nelvko/clashctl.git) arg=$FIXTURE ;;
+    # 直接克隆本地路径会忽略 --depth 并硬链接对象。源仓库的后续提交
+    # 可能刷新安装目录内对象的 mtime，导致回滚前后的 tar 比较误报。
+    *github.com/nelvko/clashctl.git) arg="file://$FIXTURE" ;;
     esac
     args+=("$arg")
 done
