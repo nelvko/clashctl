@@ -157,11 +157,18 @@ _service_process_record_create "$service_pid_path" "$CHILD_PID" "$BIN_KERNEL" \
     "$BIN_KERNEL" -d "$CLASH_RESOURCES_DIR" -f "$CLASH_CONFIG_RUNTIME" || fail 'could not create process record'
 before=$(sha256sum "$service_pid_path")
 assert_state running 'nohup matching process'
+# 即使总行数正确，重复字段也不能替代被覆盖的身份信息。
+for field in version pid starttime argv exe_id; do
+    replacement=version=1
+    [ "$field" != version ] || replacement=pid=$CHILD_PID
+    sed "s/^$field=.*/$replacement/" "$service_pid_path" >"$WORK_DIR/duplicate"
+    if _service_process_record_load "$WORK_DIR/duplicate"; then fail "accepted missing $field"; fi
+done
 [ "$(sha256sum "$service_pid_path")" = "$before" ] || fail 'running record was modified'
 kill -0 "$CHILD_PID" || fail 'status stopped the recorded process'
 (
     _service_process_record_matches_loaded() { return 1; }
-    _service_process_starttime() { return 1; }
+    _service_process_stat() { return 1; }
     assert_state unknown 'nohup process permission failure'
 )
 BIN_KERNEL="$WORK_DIR/another-install/mihomo" assert_state unknown 'nohup foreign command record'
