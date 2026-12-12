@@ -81,6 +81,10 @@ elif kind == "yq":
         print(json.dumps({"name": os.environ["NODE"]}))
     elif "-i" in args and "PROFILE_PATH" in os.environ:
         pathlib.Path(os.environ["CLASHCTL_HOME"], "data", "added").write_text(os.environ["PROFILE_NAME"] + "\n" + os.environ["PROFILE_URL"] + "\n")
+    elif len(args) == 2 and ".profiles" in args[0] and ".path" in args[0]:
+        data_dir = pathlib.Path(os.environ["CLASHCTL_HOME"], "data")
+        assert pathlib.Path(args[1]) == data_dir / "profiles.yaml"
+        print(data_dir / "profiles/reserved.yaml")
     else:
         expression = args[-1]
         data = json.load(sys.stdin)
@@ -170,6 +174,9 @@ assert json.loads((home / "data/selected").read_text()) == ["/proxies/策略 A �
 run("clashctl node use\n", tty=True, extra={"CANCEL_FZF": "1"}, expected=1)
 run("clashctl sub add --name '新订阅 🚀' 'https://fixture.invalid/new?token=a&b=2'\n")
 assert (home / "data/added").read_text() == "新订阅 🚀\nhttps://fixture.invalid/new?token=a&b=2\n"
+run("clashctl sub add --name reserved --raw https://fixture.invalid/another\n")
+assert not (home / "data/profiles/reserved.yaml").exists()
+assert (home / "data/profiles/reserved-2.yaml").read_text() == "downloaded subscription\n"
 run("clashsub add --name '添加并启用' --use 'https://fixture.invalid/use'\n")
 assert (home / "data/used").read_text() == "添加并启用"
 run("clashsub add --name '启用失败' --use 'https://fixture.invalid/fail'\n", extra={"FAIL_USE": "1"}, expected=23)
