@@ -24,7 +24,7 @@ _download_config() {
             return 1
         }
         _ui_warn "原生配置验证失败：尝试订阅转换..."
-        cat "$dest" >"${dest}.raw"
+        /usr/bin/install -m 0600 -- "$dest" "${dest}.raw" || return 1
         _download_convert_config "$dest" "$url" || return
         _normalize_sub_config "$dest" || return
         _valid_config "$dest" && _valid_sub_nodes "$dest"
@@ -39,7 +39,7 @@ _download_config() {
         return 1
     }
     _ui_warn "验证失败：尝试订阅转换..."
-    cat "$dest" >"${dest}.raw"
+    /usr/bin/install -m 0600 -- "$dest" "${dest}.raw" || return 1
     _download_convert_config "$dest" "$url" || return
     _normalize_sub_config "$dest" || return
     _valid_config "$dest" && _valid_sub_nodes "$dest"
@@ -61,8 +61,8 @@ _normalize_sub_config() {
 
     local charset
     for charset in GB18030 GBK BIG5; do
-        iconv -f "$charset" -t UTF-8 "$dest" -o "${dest}.utf8" 2>/dev/null && {
-            /bin/mv -f "${dest}.utf8" "$dest"
+        (umask 077; iconv -f "$charset" -t UTF-8 "$dest" -o "${dest}.utf8" 2>/dev/null) && {
+            /bin/mv -f -- "${dest}.utf8" "$dest" || return 1
             _okcat '🔤' "订阅已从 $charset 转为 UTF-8"
             return 0
         }

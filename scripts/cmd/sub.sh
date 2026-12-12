@@ -184,7 +184,7 @@ _with_profiles_lock() (
 #   _SUB_DL_DEBUG_HINT 指向已保留调试产物的多行提示（供报错展示）
 _sub_download() {
     local url=$1 strategy=${2:-auto}
-    local work err_log rc
+    local work err_log rc line
     _SUB_DL_FILE=''
     _SUB_DL_DEBUG_HINT=''
     FETCH_USERINFO='' # 由 _download_raw_config 在成功时填充（机场流量信息）
@@ -194,7 +194,11 @@ _sub_download() {
         _errorcat "无法创建临时文件：$CLASH_RESOURCES_DIR"
         return 1
     }
-    err_log="${work}.err"
+    err_log=$(mktemp -- "$work.err.XXXXXX") || {
+        /usr/bin/rm -f -- "$work"
+        _errorcat '无法创建订阅下载日志'
+        return 1
+    }
 
     case $strategy in
     convert)
@@ -209,7 +213,10 @@ _sub_download() {
     *) _download_config "$work" "$url" true 2>"$err_log" ;;
     esac
     rc=$?
-    [ -s "$err_log" ] && cat "$err_log" >&2
+    # 保留添加订阅时的诊断，不回显下载器或转换器打印的原始链接。
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "${line//"$url"/[订阅链接]}" >&2
+    done <"$err_log"
     /usr/bin/rm -f "$err_log"
 
     [ "$rc" -eq 0 ] && {
@@ -583,7 +590,7 @@ EOF
     fi
 
     _sub_url_exists "$url" && {
-        _errorcat "该订阅链接已存在：$url"
+        _errorcat '该订阅链接已存在'
         return 1
     }
 
@@ -619,7 +626,7 @@ _sub_add_locked() {
     fi
     _sub_url_exists "$url" && {
         /usr/bin/rm -f "$dl_file"
-        _errorcat "该订阅链接已存在：$url"
+        _errorcat '该订阅链接已存在'
         return 1
     }
 

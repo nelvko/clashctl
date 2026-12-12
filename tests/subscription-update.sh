@@ -79,6 +79,9 @@ if _sub_url_exists 'https://example.invalid/ol?'; then fail 'URL wildcard matche
 reject --raw --url 'https://example.invalid/fail?private-token'
 [ -s "$WORK_DIR/requests" ] || fail 'new URL did not reach the downloader'
 if grep -q 'private-token' "$out" "$CLASH_PROFILES_LOG"; then fail 'failed replacement exposed the URL'; fi
+if clashsub add --raw 'https://example.invalid/fail?private-token' >"$out" 2>&1; then fail 'failed download accepted'; fi
+grep -q 'private diagnostic' "$out" || fail 'add lost the download diagnostic'
+if grep -q 'private-token' "$out"; then fail 'add diagnostic exposed the URL'; fi
 reject --raw --url 'https://example.invalid/invalid'
 printf 'mode: invalid\n' >"$CLASH_CONFIG_MIXIN"
 reject --url "$new"
@@ -209,6 +212,8 @@ update --url="$new" --raw || { cat "$out"; fail 'current replacement failed'; }
 [ "$(_sub_get '订阅 A' path)" = "$primary" ] && [ "$(_sub_get '订阅 A' updated)" != old ] || fail 'wrong path or timestamp'
 [ -z "$(_sub_get '订阅 A' userinfo)" ] || fail 'new URL inherited the old allowance'
 if grep -Fq 'private%20token' "$out" "$CLASH_PROFILES_LOG"; then fail 'replacement exposed the URL'; fi
+if clashsub add "$new" >"$out" 2>&1; then fail 'duplicate added'; fi
+if grep -Fq 'private%20token' "$out"; then fail 'duplicate error exposed the URL'; fi
 cmp "$primary" "$CLASH_CONFIG_BASE" || fail 'new profile was not activated'
 "$BIN_YQ" -e '.proxies[0].name == "new"' "$CLASH_CONFIG_RUNTIME" >/dev/null
 [ "$(<"$WORK_DIR/service")" = $'stop\nstart' ] || fail 'wrong restart count'
