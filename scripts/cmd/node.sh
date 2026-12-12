@@ -59,8 +59,23 @@ clashnode() {
 ########################################
 
 _node_api_base() {
-    _detect_ext_addr # 填充 EXT_PORT（服务运行时不会触发改端口分支）
-    printf 'http://127.0.0.1:%s' "$EXT_PORT"
+    # 只读已生效的监听地址。同一端口在不同回环地址上可属于不同进程。
+    local addr host port part
+    addr=$("$BIN_YQ" '.external-controller // ""' "$CLASH_CONFIG_RUNTIME") || return 1
+    host=${addr%:*}
+    port=${addr##*:}
+    [[ $addr == *:* && $port =~ ^[0-9]{1,5}$ ]] && ((10#$port > 0 && 10#$port <= 65535)) || return 1
+    case $host in
+    '' | 0.0.0.0 | localhost) host=127.0.0.1 ;;
+    '[::]' | '[::1]') host='[::1]' ;;
+    *)
+        [[ $host =~ ^127\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+        for part in "${BASH_REMATCH[@]:1}"; do
+            ((10#$part <= 255)) && [ "$part" = "$((10#$part))" ] || return 1
+        done
+        ;;
+    esac
+    printf 'http://%s:%s' "$host" "$((10#$port))"
 }
 
 # 统一 curl 封装：--noproxy '*' 避免走系统代理；secret 非空时带 Bearer
@@ -69,10 +84,10 @@ _node_curl() {
     local method=$1 path=$2
     shift 2
     local secret base auth=()
-    base=$(_node_api_base)
-    secret=$(_get_secret)
+    base=$(_node_api_base) || { _errorcat '请检查 external-controller 的本地监听地址和端口'; return 1; }
+    secret=$(_get_secret) || return 1
     [ -n "$secret" ] && auth=(-H "Authorization: Bearer $secret")
-    curl -s --noproxy '*' --max-time "${CLASHCTL_API_TIMEOUT:-10}" \
+    curl -q -s --noproxy '*' --max-time "${CLASHCTL_API_TIMEOUT:-10}" \
         -X "$method" "${auth[@]}" "${base}${path}" "$@"
 }
 
