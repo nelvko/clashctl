@@ -13,8 +13,8 @@ BIN_YQ=${TEST_YQ:-yq}
 mkdir -p "$CLASH_DATA_DIR" "$CLASH_RESOURCES_DIR"
 service_is_active() { [ "${ACTIVE:-1}" = 1 ]; }
 _valid_config() { [ "${VALID:-1}" = 1 ]; }
-_node_has_fzf() { return 1; }
-_node_hint_fzf() { :; }
+_has_fzf() { return 1; }
+_hint_fzf() { :; }
 _node_curl() {
     [ "$1 $2" = 'PUT /configs' ] && [[ $* == *'-d {}'* ]] || return 1
     printf '%s\n' "$*" >>"$WORK_DIR/requests"
@@ -128,7 +128,7 @@ enabled
 chain --off || fail 'off failed'
 disabled
 (
-    _node_has_fzf() { return 0; }
+    _has_fzf() { return 0; }
     fzf() { cat >/dev/null; return 130; }
     reject
     disabled

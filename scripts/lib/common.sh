@@ -283,27 +283,6 @@ _ui_detail() {
     return 0
 }
 
-_color_log() {
-    local color="$1"
-    local msg="$2"
-
-    # fd1 会随调用方重定向，因此仍按实际输出目标判定颜色。
-    _ui_color_enabled 1 || {
-        printf '%s\n' "$msg"
-        return
-    }
-
-    local hex="${color#\#}"
-    local r=$((16#${hex:0:2}))
-    local g=$((16#${hex:2:2}))
-    local b=$((16#${hex:4:2}))
-
-    local color_code="\033[38;2;${r};${g};${b}m"
-    local reset_code="\033[0m"
-
-    printf "%b%s%b\n" "$color_code" "$msg" "$reset_code"
-}
-
 _okcat() {
     local emoji=''
     if [ $# -gt 1 ]; then emoji=$1; shift; fi
@@ -360,6 +339,64 @@ _pad() {
     pad=$((target - w))
     ((pad < 0)) && pad=0
     printf '%s%*s' "$s" "$pad" ''
+}
+
+_has_fzf() {
+    command -v fzf >&/dev/null && [ -t 0 ]
+}
+
+_hint_fzf() {
+    [ -t 0 ] || return 0
+    command -v fzf >&/dev/null && return 0
+    _ui_info '未检测到 fzf，已使用编号选择；安装 fzf 可启用搜索式选择界面。'
+}
+
+_max_width() {
+    local s w max=0
+    for s; do
+        w=$(_dispwidth "$s")
+        ((w > max)) && max=$w
+    done
+    printf '%d' "$max"
+}
+
+_pick_preview_dir() {
+    mktemp -d "${TMPDIR:-/tmp}/clashctl-pick.XXXXXX" 2>/dev/null
+}
+
+# 每行依次为预览文件编号、返回值和显示文本，以 Tab 分隔。
+_pick_fzf() {
+    local prompt=$1 header=$2 preview_dir=$3 selected status=0 preview_args=()
+    shift 3
+    # fzf 在其子 shell 中展开 {1} 与 $CLASHCTL_PICK_PREVIEW_DIR，故此处刻意用单引号
+    # shellcheck disable=SC2016
+    [ -n "$preview_dir" ] && preview_args=(--preview 'cat "$CLASHCTL_PICK_PREVIEW_DIR"/{1}' --preview-window='right:45%:wrap')
+    selected=$(CLASHCTL_PICK_PREVIEW_DIR=$preview_dir fzf \
+        --height=80% \
+        --layout=reverse \
+        --border \
+        --delimiter=$'\t' \
+        --with-nth=3 \
+        --prompt="$prompt" \
+        --header="$header" \
+        "${preview_args[@]}" "$@") || status=$?
+    [ -n "$preview_dir" ] && rm -rf -- "$preview_dir"
+    [ "$status" -eq 0 ] && [ -n "$selected" ] || return 1
+    selected=${selected#*$'\t'}
+    printf '%s\n' "${selected%%$'\t'*}"
+}
+
+_pick_read() {
+    local prompt=$1 choice
+    shift
+    printf '%s' "$prompt" >&2
+    read -r choice || :
+    [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le $# ] && {
+        printf '%s\n' "${@:choice:1}"
+        return 0
+    }
+    _errorcat "无效选择：$choice"
+    return 1
 }
 
 _set_env() {

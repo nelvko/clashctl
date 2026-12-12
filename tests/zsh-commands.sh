@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 用真实 Zsh 检查 node/sub；仅替换 API、yq 数据读取和订阅落盘。
+# 用真实 Zsh 检查 node/sub；仅替换 API、fzf 和订阅读写。
 set -euo pipefail
 REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 WORK_DIR=$(mktemp -d)
@@ -74,12 +74,8 @@ elif kind == "fzf":
         sys.exit(130)
     print(rows[0])
 elif kind == "yq":
-    if args == ["--version"]:
-        print("yq (https://github.com/mikefarah/yq/) version v4.53.3")
-    elif args[:2] == ["eval-all", "-ne"]:
+    if args[:2] == ["eval-all", "-ne"]:
         print("true")
-    elif "-n" in args:
-        print(json.dumps({"name": os.environ["NODE"]}))
     elif "PROFILE_PATH" in os.environ:
         print(pathlib.Path(args[-1]).read_text())
         pathlib.Path(os.environ["CLASHCTL_HOME"], "data", "added").write_text(os.environ["PROFILE_NAME"] + "\n" + os.environ["PROFILE_URL"] + "\n")
@@ -88,33 +84,15 @@ elif kind == "yq":
         assert pathlib.Path(args[1]) == data_dir / "profiles.yaml"
         print(data_dir / "profiles/reserved.yaml")
     else:
-        expression = args[-1]
-        data = json.load(sys.stdin)
-        if "NODE_NAME" in expression:
-            item = data["proxies"].get(os.environ["NODE_NAME"])
-            print(f'{str(item is not None).lower()}\t{str(item is not None and "all" in item).lower()}')
-        elif ".providers" in expression:
-            assert data == {"providers": {}}
-        elif "to_entries" in expression:
-            for name, value in data.get("proxies", data).items():
-                if "select(.value.all != null)" in expression and "all" in value:
-                    print(f'{name}\t{value["type"]}\t{value["now"]}')
-                elif "select(.value.all == null)" in expression and "all" not in value:
-                    print(f'{name}\t{value["type"]}')
-                elif "select(" not in expression:
-                    print(f'{name}\t{value}')
-        elif ".all" in expression:
-            print("\n".join(data["all"]))
-        elif ".now" in expression:
-            print(data["now"])
-        elif ".delay" in expression:
-            print(data["delay"])
-        else:
-            raise RuntimeError(f"Unexpected yq query: {expression}")
+        # 直接使用测试环境的 yq，检查真实 JSON 筛选与节点名编码。
+        yq = os.environ["REAL_YQ"]
+        os.execv(yq, [yq, *args])
 PY
 chmod +x "$WORK_DIR/bin/fixture"
 for tool in curl yq fzf; do ln -s fixture "$WORK_DIR/bin/$tool"; done
 
+REAL_YQ=$(command -v yq) || { printf 'yq is required\n' >&2; exit 1; }
+export REAL_YQ
 PATH="$WORK_DIR/bin:$PATH" CLASHCTL_HOME="$WORK_DIR/home" python3 - <<'PY'
 import json
 import os
@@ -208,7 +186,7 @@ for command in ["start", "stop", "status", "ui", "log", "mixin", "secret", "upgr
         expected=127, contains="未找到 Bash，请安装后重试")
 # 直接调用 clash* 函数（fish 包装器与用户习惯）同样要转发。
 for function in ["clashstart", "clashstop", "clashstatus", "clashui", "clashmixin",
-                 "clashsecret", "clashupgrade", "clashtun"]:
+                 "clashsecret", "clashupgrade", "clashtun", "clashlog"]:
     run(f"PATH=/nonexistent; {function}; result=$?; PATH=$original_path; (exit $result)\n",
         expected=127, contains="未找到 Bash，请安装后重试")
 # 必须留在当前 Shell 的命令：off 只清理本 Shell 变量，PATH 清空也应成功。

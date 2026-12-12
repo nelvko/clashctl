@@ -43,6 +43,13 @@ _node_curl() {
     esac
 }
 
+# 组名和成员类型须来自同一次查询。按名称查询的旧接口可能返回已移除的组。
+_node_list '组' >"$output"
+assert_contains "$output" '原有  [Http]' 'member type from the group snapshot'
+assert_eq 'GET /proxies' "$(cat "$requests")" 'one request per group listing'
+if _node_list '*组' >"$output" 2>&1; then fail 'wildcard selected a different group'; fi
+assert_contains "$output" '不存在' 'missing literal group'
+
 check_delay() {
     local want=$1 text=$2 rc=0
     shift 2
