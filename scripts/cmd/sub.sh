@@ -72,15 +72,18 @@ clashsub() {
 #            元数据读取
 ########################################
 
+# yq 的 == 把右侧的 ? 和 * 当作通配符。比较编码后的值，使名称和 URL 只匹配字面量。
+_SUB_SELECT_PROFILE='select((.name | tostring | @base64) == (strenv(PROFILE_NAME) | @base64))'
+
 # 订阅是否存在
 _sub_has() {
-    PROFILE_NAME=$1 "$BIN_YQ" -e '.profiles // [] | .[] | select(.name == strenv(PROFILE_NAME)) | .name' \
+    PROFILE_NAME=$1 "$BIN_YQ" -e ".profiles // [] | .[] | $_SUB_SELECT_PROFILE | .name" \
         "$CLASH_PROFILES_META" >/dev/null 2>&1
 }
 
 # 取某订阅的字段（field ∈ path|url|updated），不存在则输出空串
 _sub_get() {
-    PROFILE_NAME=$1 "$BIN_YQ" ".profiles // [] | .[] | select(.name == strenv(PROFILE_NAME)) | .$2 // \"\"" \
+    PROFILE_NAME=$1 "$BIN_YQ" ".profiles // [] | .[] | $_SUB_SELECT_PROFILE | .$2 // \"\"" \
         "$CLASH_PROFILES_META" 2>/dev/null
 }
 
@@ -125,7 +128,7 @@ _sub_current() {
 
 # url 是否已存在
 _sub_url_exists() {
-    PROFILE_URL=$1 "$BIN_YQ" -e '([.profiles // [] | .[] | select(.url == strenv(PROFILE_URL))] | length) > 0' \
+    PROFILE_URL=$1 "$BIN_YQ" -e '(.profiles // []) | any_c((.url | tostring | @base64) == (strenv(PROFILE_URL) | @base64))' \
         "$CLASH_PROFILES_META" >/dev/null 2>&1
 }
 
@@ -176,15 +179,13 @@ _with_profiles_lock() (
 #     raw     仅下载，绝不转换（校验失败即失败）
 #     convert 始终经 subconverter 转换
 #   返回：0 表示已下载且通过内核校验；非 0 表示失败。
-# 成功后：_SUB_DL_FILE 指向可原子 mv 到目标的工作文件。
+# 成功后：_SUB_DL_FILE 指向校验过的工作文件。
 # 失败后：产物落到 last-failed.*（供排障），
-#   _SUB_DL_REASON     去除颜色码后的最后一行错误（写入日志）
 #   _SUB_DL_DEBUG_HINT 指向已保留调试产物的多行提示（供报错展示）
 _sub_download() {
     local url=$1 strategy=${2:-auto}
     local work err_log rc
     _SUB_DL_FILE=''
-    _SUB_DL_REASON=''
     _SUB_DL_DEBUG_HINT=''
     FETCH_USERINFO='' # 由 _download_raw_config 在成功时填充（机场流量信息）
     FETCH_FILENAME='' # 由 _download_raw_config 在成功时填充（content-disposition 文件名）
@@ -209,7 +210,6 @@ _sub_download() {
     esac
     rc=$?
     [ -s "$err_log" ] && cat "$err_log" >&2
-    _SUB_DL_REASON=$(sed $'s/\x1b\\[[0-9;]*m//g' "$err_log" 2>/dev/null | awk 'NF{last=$0} END{print last}')
     /usr/bin/rm -f "$err_log"
 
     [ "$rc" -eq 0 ] && {
@@ -667,14 +667,13 @@ _sub_del_locked() {
         return 1
     }
 
-    local path url
+    local path
     path=$(_sub_get "$name" path)
-    url=$(_sub_get "$name" url)
 
     /usr/bin/rm -f "$path"
-    PROFILE_NAME=$name "$BIN_YQ" -i 'del(.profiles[] | select(.name == strenv(PROFILE_NAME)))' "$CLASH_PROFILES_META"
-    _logging_sub "➖ 已删除订阅：[$name] $url"
-    _okcat '🎉' "订阅已删除：[$name] $url"
+    PROFILE_NAME=$name "$BIN_YQ" -i "del(.profiles[] | $_SUB_SELECT_PROFILE)" "$CLASH_PROFILES_META"
+    _logging_sub "➖ 已删除订阅：[$name]"
+    _okcat '🎉' "订阅已删除：[$name]"
 }
 
 # 字节数转人类可读（B/KB/MB/GB/...）
@@ -821,22 +820,31 @@ EOF
 }
 
 _sub_use_locked() {
-    local name=$1 rc base_existed=true
+    local name=$1 rc=0
     _sub_has "$name" || {
         _errorcat "订阅不存在：$name"
         return 1
     }
 
-    local path url
+    local path
     path=$(_sub_get "$name" path)
-    url=$(_sub_get "$name" url)
 
     [ -f "$path" ] && [ -s "$path" ] || {
         _errorcat "订阅配置文件缺失或为空：$path"
         return 1
     }
     _valid_sub_nodes "$path" || return 1
+    _sub_apply_profile "$name" "$path" || rc=$?
+    [ "$rc" -ne 1 ] || return 1
 
+    PROFILE_NAME=$name "$BIN_YQ" -i '.use = strenv(PROFILE_NAME)' "$CLASH_PROFILES_META"
+    _logging_sub "🔥 订阅已切换为：[$name]"
+    _sub_activation_result "$rc"
+}
+
+# 切换和更新共用。保留 _merge_config_restart 的返回码，供调用方决定是否回滚订阅记录。
+_sub_apply_profile() {
+    local name=$1 path=$2 rc=0 base_existed=true
     # 切换前备份 BASE：合并校验失败（rc=1）时连同运行配置一起回滚，避免 BASE 与 runtime 不一致
     if [ -e "$CLASH_CONFIG_BASE" ] || [ -L "$CLASH_CONFIG_BASE" ]; then
         cat "$CLASH_CONFIG_BASE" >"${CLASH_CONFIG_BASE}.bak" || {
@@ -846,7 +854,6 @@ _sub_use_locked() {
     else
         base_existed=false
     fi
-    rc=0
     if cat "$path" >"$CLASH_CONFIG_BASE"; then
         _merge_config_restart || rc=$?
     else
@@ -867,11 +874,12 @@ _sub_use_locked() {
         return 1
     fi
     /usr/bin/rm -f "${CLASH_CONFIG_BASE}.bak"
+    return "$rc"
+}
 
-    PROFILE_NAME=$name "$BIN_YQ" -i '.use = strenv(PROFILE_NAME)' "$CLASH_PROFILES_META"
-    _logging_sub "🔥 订阅已切换为：[$name] $url"
+_sub_activation_result() {
     # rc=2：配置本身已切换成功（BASE/runtime 均为新配置），仅服务重启失败
-    if [ "$rc" -eq 2 ]; then
+    if [ "$1" -eq 2 ]; then
         _failcat '🍂' "配置已切换，但服务重启失败，请检查代理内核日志"
         return 1
     fi
@@ -892,6 +900,8 @@ Usage:
 
 Options:
   --all               更新全部订阅
+  --url <新链接>      校验后更换单个订阅的链接，保留名称和选中状态
+                      使用 --url - 从标准输入读取，不能与 --all 同用
   --raw               不转换，直接校验下载内容
   --convert           强制转换后校验
   -t, --timeout <秒>  下载超时（默认 ${CLASHCTL_SUB_TIMEOUT:-20} 秒）
@@ -899,17 +909,28 @@ Options:
 
 --raw 和 --convert 仅对本次更新生效。
 示例：clashctl sub update --all
+      clashctl sub update "订阅 A" --url -
 
 EOF
         return 0
         ;;
     esac
 
-    local strategy=auto name='' all=false
+    local strategy=auto name='' all=false replacement=''
     while [ $# -gt 0 ]; do
         case "$1" in
         --all)
             all=true
+            ;;
+        --url | --url=*)
+            [ -z "$replacement" ] || { _errorcat '只能指定一次 --url'; return 1; }
+            if [ "$1" = --url ]; then
+                shift
+                replacement=${1:-}
+            else
+                replacement=${1#*=}
+            fi
+            [ -n "$replacement" ] || { _errorcat '--url 需要一个新链接或 -'; return 1; }
             ;;
         --convert)
             [ "$strategy" = raw ] && {
@@ -962,13 +983,19 @@ EOF
             return 1
             ;;
         *)
-            [ -z "$name" ] && name=$1
+            [ -z "$name" ] || { _errorcat '只能指定一个订阅名称'; return 1; }
+            name=$1
             ;;
         esac
         shift
     done
 
+    if [ "$#" -gt 0 ]; then
+        [ -z "$name" ] && [ "$#" -eq 1 ] || { _errorcat '只能指定一个订阅名称'; return 1; }
+        name=$1
+    fi
     [ "$all" = true ] && {
+        [ -z "$replacement" ] || { _errorcat '--all 不能与 --url 同用'; return 1; }
         [ -n "$name" ] && {
             _errorcat "--all 不能与订阅名同时指定"
             return 1
@@ -997,63 +1024,148 @@ EOF
             return 1
         fi
     }
-    _sub_update_one "$name" "$strategy"
+    if [ -n "$replacement" ]; then
+        if [ "$replacement" = - ]; then
+            _read_subscription_url replacement '请输入新订阅链接：' || return 1
+        fi
+        if [[ $replacement == -* || $replacement == *[[:cntrl:]]* || $replacement != *[![:space:]]* ]]; then
+            _errorcat '订阅链接无效'
+            return 1
+        fi
+    fi
+    _sub_update_one "$name" "$strategy" "$replacement"
 }
 
 # 更新单个订阅：下载/校验在锁外，提交在锁内（供单个与 --all 复用）
 _sub_update_one() {
-    local name=$1 strategy=$2
+    local name=$1 strategy=$2 replacement=${3:-}
     _sub_has "$name" || {
         _errorcat "订阅不存在：$name"
         return 1
     }
 
-    local url path
-    url=$(_sub_get "$name" url)
-    path=$(_sub_get "$name" path)
-    _ui_emit_fd 1 step "更新订阅：[$name] $url"
-
-    _sub_download "$url" "$strategy" || {
-        _logging_sub "❌ 订阅更新失败：[$name] $url${_SUB_DL_REASON:+ — ${_SUB_DL_REASON}}"
-        _errorcat "订阅无效：请检查：
-${_SUB_DL_DEBUG_HINT:-转换日志：$BIN_SUBCONVERTER_LOG}"
+    local url path old_url rc=0
+    old_url=$(_sub_get "$name" url) || return 1
+    path=$(_sub_get "$name" path) || return 1
+    url=${replacement:-$old_url}
+    _sub_check_replacement "$old_url" "$url" || return 1
+    if [ -n "$replacement" ]; then
+        _ui_emit_fd 1 step "更换订阅链接：[$name]"
+    else
+        _ui_emit_fd 1 step "更新订阅：[$name]"
+    fi
+    # 下载器和转换器诊断可能包含完整链接。只展示调试文件位置。
+    if ! _sub_download "$url" "$strategy" 2>/dev/null; then
+        _logging_sub "❌ 订阅更新失败：[$name]"
+        _errorcat "订阅更新失败：[$name]，请检查链接和下载内容${_SUB_DL_DEBUG_HINT:+
+$_SUB_DL_DEBUG_HINT}"
         return 1
-    }
+    fi
 
-    local dl_file=$_SUB_DL_FILE rc=0
-    _with_profiles_lock _sub_update_locked "$name" "$url" "$path" "$dl_file" "$FETCH_USERINFO" || rc=$?
+    local dl_file=$_SUB_DL_FILE
+    _with_profiles_lock _sub_update_locked "$name" "$url" "$path" "$dl_file" "$FETCH_USERINFO" "$old_url" || rc=$?
     [ "$rc" -eq 0 ] || /usr/bin/rm -f -- "$dl_file"
     return "$rc"
 }
 
-_sub_update_locked() {
-    local name=$1 url=$2 path=$3 dl_file=$4 userinfo=$5
+_sub_check_replacement() {
+    [ "$1" = "$2" ] || ! _sub_url_exists "$2" || _errorcat '该订阅链接已存在'
+}
 
-    # 下载期间该订阅可能已被并发删除，锁内复检
-    _sub_has "$name" || {
-        /usr/bin/rm -f "$dl_file"
-        _errorcat "订阅不存在（可能已被删除）：$name"
+# 仅在链接不变且未取得新流量信息时保留原值。
+_sub_updated_metadata() {
+    local name=$1 url=$2 userinfo=$3 old_url=$4 refresh=true now
+    [ "$url" != "$old_url" ] || [ -n "$userinfo" ] || refresh=false
+    now=$(date +"%Y-%m-%d %H:%M:%S") || return 1
+    PROFILE_NAME=$name PROFILE_URL=$url PROFILE_UPDATED=$now PROFILE_USERINFO=$userinfo REFRESH=$refresh \
+        "$BIN_YQ" -e "(.profiles[] | $_SUB_SELECT_PROFILE)"' |= (
+            .url = strenv(PROFILE_URL) |
+            .updated = strenv(PROFILE_UPDATED) |
+            with(select(strenv(REFRESH) == "true"); .userinfo = strenv(PROFILE_USERINFO))
+          )
+        ' "$CLASH_PROFILES_META"
+}
+
+_sub_update_path_safe() {
+    local path=$1 protected
+    [ -n "$path" ] && [ ! -L "$path" ] && { [ ! -e "$path" ] || [ -f "$path" ]; } || return 1
+    for protected in "$CLASH_PROFILES_META" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_BASE.bak" \
+        "$CLASH_CONFIG_RUNTIME" "$CLASH_CONFIG_MIXIN" "$CLASH_PROFILES_LOG"; do
+        if [ "$path" = "$protected" ] || [ "$path" -ef "$protected" ]; then return 1; fi
+    done
+}
+
+_sub_restore_update() {
+    local stage=$1 profile=$2 path=$3 failed=false
+    # 同盘 mv 成功后 next 才会消失，只恢复确实被换过的文件。
+    if [ ! -e "$profile/next" ]; then
+        if [ -f "$profile/previous" ]; then
+            command mv -fT -- "$profile/previous" "$path" || failed=true
+        else
+            command rm -f -- "$path" || failed=true
+        fi
+    fi
+    if [ ! -e "$stage/next" ]; then
+        command mv -fT -- "$stage/previous" "$CLASH_PROFILES_META" || failed=true
+    fi
+    [ "$failed" = false ] || _errorcat "订阅回滚失败，请检查备份：$stage 和 $profile"
+}
+
+_sub_update_locked() {
+    local name=$1 url=$2 path=$3 dl_file=$4 userinfo=$5 old_url=$6
+    local stage profile current rc=0 interrupted=0
+    # 普通更新也要复核链接，防止定时任务用旧下载覆盖刚换好的订阅。
+    if ! _sub_has "$name" || [ "$(_sub_get "$name" url)" != "$old_url" ] ||
+        [ "$(_sub_get "$name" path)" != "$path" ]; then
+        _errorcat "下载期间订阅已变更，请重新更新：$name"
+        return 1
+    fi
+    _sub_check_replacement "$old_url" "$url" || return 1
+    current=$(_sub_current) || return 1
+    if ! _sub_update_path_safe "$path"; then
+        _errorcat "订阅配置路径无效：$name"
+        return 1
+    fi
+
+    # 只修改锁子进程的信号处理，先完成提交或回滚，再返回中断状态。
+    trap 'interrupted=130' INT
+    trap 'interrupted=143' TERM
+    trap 'interrupted=129' HUP
+    stage=$(mktemp -d -- "${CLASH_PROFILES_META}.update.XXXXXX") || return 1
+    # 历史订阅可能位于其他挂载点。各自在目标文件旁暂存，发布和回滚均为同盘重命名。
+    profile=$(mktemp -d -- "$(dirname -- "$path")/.profile.update.XXXXXX") || {
+        rmdir -- "$stage"
         return 1
     }
-
-    _logging_sub "✅ 订阅更新成功：[$name] $url"
-    /bin/mv -f "$dl_file" "$path"
-
-    local now
-    now=$(date +"%Y-%m-%d %H:%M:%S")
-    PROFILE_NAME=$name PROFILE_UPDATED=$now "$BIN_YQ" -i \
-        '(.profiles[] | select(.name == strenv(PROFILE_NAME)) | .updated) = strenv(PROFILE_UPDATED)' \
-        "$CLASH_PROFILES_META"
-    # 仅在本次抓到流量信息时更新，避免转换路径的空值覆盖既有数据
-    [ -n "$userinfo" ] && PROFILE_NAME=$name PROFILE_USERINFO=$userinfo "$BIN_YQ" -i \
-        '(.profiles[] | select(.name == strenv(PROFILE_NAME)) | .userinfo) = strenv(PROFILE_USERINFO)' \
-        "$CLASH_PROFILES_META"
-
-    [ "$(_sub_current)" = "$name" ] && {
-        _sub_use_locked "$name"
-        return
-    }
-    _okcat '订阅已更新'
+    if cp -p -- "$CLASH_PROFILES_META" "$stage/previous" &&
+        _sub_updated_metadata "$name" "$url" "$userinfo" "$old_url" >"$stage/next" &&
+        chmod 0600 -- "$stage/next" &&
+        { [ ! -e "$path" ] || cp -p -- "$path" "$profile/previous"; } &&
+        command mv -fT -- "$dl_file" "$profile/next"; then
+        if [ "$interrupted" -ne 0 ] || ! command mv -fT -- "$profile/next" "$path" ||
+            ! command mv -fT -- "$stage/next" "$CLASH_PROFILES_META"; then
+            _errorcat "无法更新订阅：$name"
+            rc=1
+        elif [ "$current" = "$name" ]; then
+            _sub_apply_profile "$name" "$path" || rc=$?
+        fi
+        # rc=2 时 BASE/runtime 已经更新，保留关联的链接和订阅文件。
+        if [ "$rc" -eq 1 ]; then
+            _sub_restore_update "$stage" "$profile" "$path" || return 1
+        fi
+    else
+        _errorcat "无法暂存订阅：$name"
+        rc=1
+    fi
+    command rm -rf -- "$stage" "$profile"
+    [ "$interrupted" -eq 0 ] || return "$interrupted"
+    [ "$rc" -ne 1 ] || return 1
+    _logging_sub "✅ 订阅已更新：[$name]"
+    if [ "$current" = "$name" ]; then
+        _sub_activation_result "$rc"
+    else
+        _okcat '订阅已更新'
+    fi
 }
 
 _sub_rename() {
@@ -1109,8 +1221,8 @@ _sub_rename_locked() {
         return 1
     }
 
-    OLD_NAME=$old NEW_NAME=$new "$BIN_YQ" -i \
-        '(.profiles[] | select(.name == strenv(OLD_NAME)) | .name) = strenv(NEW_NAME)' \
+    PROFILE_NAME=$old NEW_NAME=$new "$BIN_YQ" -i \
+        "(.profiles[] | $_SUB_SELECT_PROFILE | .name) = strenv(NEW_NAME)" \
         "$CLASH_PROFILES_META"
     [ "$(_sub_current)" = "$old" ] && {
         NEW_NAME=$new "$BIN_YQ" -i '.use = strenv(NEW_NAME)' "$CLASH_PROFILES_META"
@@ -1161,7 +1273,7 @@ Commands:
   ls                    列出订阅（别名 list）
   use [名称]            切换并启用订阅
   del [名称]            删除订阅（别名 delete）
-  update [名称]         更新订阅（--all 更新全部）
+  update [名称]         更新订阅（--all 更新全部，--url 更换链接）
   rename [旧名称] [新名称]  重命名订阅
   log                   查看订阅操作日志
 

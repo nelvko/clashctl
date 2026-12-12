@@ -91,6 +91,15 @@ curl -fsSL "${GH_PROXY}https://raw.githubusercontent.com/nelvko/clashctl/HEAD/in
 clashctl sub add --use "<订阅链接>"
 ```
 
+更换订阅链接时可以保留名称和选中状态。用 `--url -` 按提示输入链接，避免将它写入命令历史。
+
+```bash
+clashctl sub update --url -              # 更换当前订阅的链接
+clashctl sub update "备用" --url "<新链接>"  # 更换指定订阅的链接
+```
+
+下载或校验失败时保留原配置。更换当前订阅的链接会重新应用配置。若提示配置已切换但服务重启失败，请用 `clashctl log` 检查内核日志。批量更新 `--all` 不能与 `--url` 同用。
+
 开启当前终端代理：
 
 ```bash
