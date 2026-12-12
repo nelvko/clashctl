@@ -102,6 +102,8 @@ assert_daemon_releases_locks() {
     operation_lock_acquire || fail "$DAEMON_NAME retained lifecycle lock"
     operation_lock_release || fail 'cannot release lifecycle lock'
 }
+# 单独加载服务库时没有全局内核配置，严格模式下也应能启动。
+unset CLASHCTL_KERNEL
 DAEMON_NAME=kernel
 assert_daemon_releases_locks _service_nohup_start_locked
 DAEMON_NAME=converter
