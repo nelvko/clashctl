@@ -143,7 +143,7 @@ assert_unchanged
 # 记录写入失败时，不留下无主缓存，也不删除已有缓存。
 (
     fail_edit() {
-        [ "$1" != -i ] || return 1
+        [ "$1" != -i ] && [ -z "${PROFILE_PATH+x}" ] || return 1
         "${TEST_YQ:-yq}" "$@"
     }
     if BIN_YQ=fail_edit clashsub add --raw --name third "$new" >"$out" 2>&1; then fail 'add ignored metadata error'; fi

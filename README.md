@@ -92,6 +92,8 @@ curl -fsSL "${GH_PROXY}https://raw.githubusercontent.com/nelvko/clashctl/HEAD/in
 clashctl sub add --use "<订阅链接>"
 ```
 
+使用 Mihomo 时，也可以执行 `clashctl sub add --name 自建 --use` 后粘贴一条 [VLESS 或 Hysteria2 分享链接](docs/mihomo.md#本地节点链接)，在本机生成独立订阅。
+
 更换订阅链接时可以保留名称和选中状态。用 `--url -` 按提示输入链接，避免将它写入命令历史。
 
 ```bash

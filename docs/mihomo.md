@@ -89,6 +89,22 @@ rules:
 
 ## 本地节点链接
 
+### 直接添加单个节点
+
+使用 Mihomo 时，运行下面的命令后粘贴一条 `vless://`、`hysteria2://` 或 `hy2://` 链接。这样链接不会保存在命令历史里。示例会切换当前订阅，省略 `--use` 可以只保存。
+
+```bash
+clashctl sub add --name 自建 --use
+clashctl node ls "自建节点"
+clashctl sub update 自建 --url -
+```
+
+每条链接会在本机生成一份独立配置，含一个节点和一个“自建节点”选择组。`MATCH` 规则把流量交给该组。已有 Mixin 仍然生效。更新时重新解析已保存的链接，换节点时用 `--url -`。列表隐藏分享链接，原链接和生成的配置仍含凭据，请勿公开数据目录。
+
+支持 VLESS 的 TCP、WebSocket、gRPC 传输及 TLS 或 REALITY 参数，以及 Hysteria2 的单端口、SNI 和 salamander 混淆。默认校验证书。链接显式要求跳过校验时会给出提醒。无法解析的参数和 `--convert` 会直接报错，不把链接发给下载器或转换器。
+
+### 与现有订阅一起使用
+
 Mihomo 可以从本地 `file` 类型的代理提供者读取节点分享链接。适合把自建节点和现有订阅一起使用，无需把分享链接交给第三方转换器。
 
 先准备私有文件，用编辑器将链接一行一个写入。链接通常包含访问凭据，请勿放进公开仓库、截图或问题报告。
@@ -135,4 +151,4 @@ clashctl node delay -p "Example-HY2"
 
 单节点测速优先使用主配置里的同名节点。若多个提供者都有同名节点，请用 `clashctl node delay -g "自建节点"` 按组测速。示例地址仅作演示，实际连接取决于服务器、传输参数和证书。
 
-修改 `self.txt` 后可以用 `clashctl stop`、`clashctl start` 重新加载，期间代理会短暂中断。节点分享链接由 Mihomo 读取，`clashctl sub add` 仍用于订阅或配置文件。
+修改 `self.txt` 后可以用 `clashctl stop`、`clashctl start` 重新加载，期间代理会短暂中断。这种写法由 Mihomo 读取本地文件，不需要为每一行建立订阅。

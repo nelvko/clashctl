@@ -7,6 +7,7 @@ trap 'rm -rf -- "$WORK_DIR"' EXIT
 command -v zsh >/dev/null || { printf 'zsh is required\n' >&2; exit 1; }
 mkdir -p "$WORK_DIR/home/scripts" "$WORK_DIR/home/data/profiles" "$WORK_DIR/home/resources" "$WORK_DIR/bin"
 cp -r "$REPO_DIR/scripts/"{lib,cmd} "$WORK_DIR/home/scripts/"
+cp "$REPO_DIR/resources/profiles.yaml" "$WORK_DIR/home/data/profiles.yaml"
 printf '1\n' >"$WORK_DIR/home/.clashctl-format"
 printf 'CLASHCTL_KERNEL=mihomo\nINIT_TYPE=nohup\n' >"$WORK_DIR/home/.env"
 printf 'fixture subscription\n' >"$WORK_DIR/home/data/saved.yaml"
@@ -79,7 +80,8 @@ elif kind == "yq":
         print("true")
     elif "-n" in args:
         print(json.dumps({"name": os.environ["NODE"]}))
-    elif "-i" in args and "PROFILE_PATH" in os.environ:
+    elif "PROFILE_PATH" in os.environ:
+        print(pathlib.Path(args[-1]).read_text())
         pathlib.Path(os.environ["CLASHCTL_HOME"], "data", "added").write_text(os.environ["PROFILE_NAME"] + "\n" + os.environ["PROFILE_URL"] + "\n")
     elif len(args) == 2 and ".profiles" in args[0] and ".path" in args[0]:
         data_dir = pathlib.Path(os.environ["CLASHCTL_HOME"], "data")

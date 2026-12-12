@@ -99,7 +99,7 @@ _sub_rows() {
 }
 
 # 一次性载入全部订阅到全局并行数组（list/pick 共用，替代逐订阅×逐字段的 _sub_get）：
-#   _SUB_NAMES/_SUB_URLS/_SUB_UPDS/_SUB_UIS   原始字段（顺序与文件一致）
+#   _SUB_NAMES/_SUB_URLS/_SUB_UPDS/_SUB_UIS   展示字段（分享链接隐藏凭据）
 #   _SUB_TRAFFICS/_SUB_EXPIRES                 由 userinfo 派生的展示列
 #   _SUB_CUR                                   当前生效订阅名
 # 只取数不渲染，展示形态由调用方决定。
@@ -112,6 +112,7 @@ _sub_load() {
     while IFS=$'\t' read -r name url upd ui; do
         [ -z "$name" ] && continue
         _SUB_NAMES+=("$name")
+        if _sub_is_share "$url"; then url="${url%%:*}://[已隐藏]"; fi
         _SUB_URLS+=("$url")
         _SUB_UPDS+=("$upd")
         _SUB_UIS+=("$ui")
@@ -173,6 +174,16 @@ _with_profiles_lock() (
     "$@"
 )
 
+_sub_is_share() {
+    [[ ${1,,} =~ ^[[:space:]]*(vless|hy2|hysteria2)([+][[:alnum:].-]+)?: ]]
+}
+
+_sub_warn_insecure_share() {
+    if _sub_is_share "$1" && "$BIN_YQ" -e '.proxies[0].skip-cert-verify == true' "$_SUB_DL_FILE" &>/dev/null; then
+        _ui_warn '分享链接显式跳过了节点的证书校验'
+    fi
+}
+
 # 下载并校验订阅到独立的临时工作文件（mktemp，避免固定路径的并发互踩）。
 #   用法：_sub_download <url> <strategy(auto|raw|convert)>
 #     auto    下载；原生且有效则直用，否则回退 subconverter 转换（默认）
@@ -190,6 +201,22 @@ _sub_download() {
     FETCH_USERINFO='' # 由 _download_raw_config 在成功时填充（机场流量信息）
     FETCH_FILENAME='' # 由 _download_raw_config 在成功时填充（content-disposition 文件名）
 
+    # 分享链接即凭据，不能回退到下载器或转换器，也不保留失败产物。
+    if _sub_is_share "$url"; then
+        _sub_check_store || { _SUB_DL_DEBUG_HINT='请检查订阅目录和元数据文件'; return 1; }
+        work=$(mktemp "${CLASH_DATA_DIR}/.fetch.XXXXXX") || { _SUB_DL_DEBUG_HINT='无法创建节点临时文件'; return 1; }
+        if [ "${CLASHCTL_KERNEL:-mihomo}" != mihomo ] || [ "$strategy" = convert ]; then
+            _SUB_DL_DEBUG_HINT='本地节点链接仅适用于 Mihomo，不能使用 --convert'
+        elif _sub_share_config "$url" >"$work" 2>/dev/null &&
+            _valid_config "$work" >/dev/null 2>&1 && _has_proxy_nodes "$work"; then
+            _SUB_DL_FILE=$work
+            return 0
+        else
+            _SUB_DL_DEBUG_HINT='节点分享链接无效或包含不支持的参数，请检查协议、地址、凭据和传输方式'
+        fi
+        /usr/bin/rm -f -- "$work"
+        return 1
+    fi
     work=$(mktemp "${CLASH_RESOURCES_DIR}/.fetch.XXXXXX") || {
         _errorcat "无法创建临时文件：$CLASH_RESOURCES_DIR"
         return 1
@@ -252,6 +279,10 @@ _sub_download() {
 # 从订阅链接派生默认名称（取 host；file:// → local）
 _sub_default_name() {
     local url=$1 host
+    if _sub_is_share "$url"; then
+        printf '%s' "${url%%:*}"
+        return
+    fi
     case $url in
     file://*) host=local ;;
     *)
@@ -482,6 +513,8 @@ Usage:
 
 下载并校验订阅，成功后保存；默认不启用。省略 URL 时交互输入。
 默认直接校验下载内容，失败时尝试转换并重新校验。
+也可输入单条 vless://、hy2:// 或 hysteria2:// 链接，在本机生成独立的 Mihomo 配置。
+分享链接含有凭据，建议省略 URL 后从标准输入提供，不能与 --convert 同用。
 
 Options:
   -n, --name <名称>   指定名称（默认取订阅文件名或链接域名）
@@ -600,15 +633,35 @@ ${_SUB_DL_DEBUG_HINT:-转换日志：$BIN_SUBCONVERTER_LOG}"
         return 1
     }
 
+    _sub_warn_insecure_share "$url"
     local dl_file=$_SUB_DL_FILE rc=0
     _with_profiles_lock _sub_add_locked "$name" "$url" "$use_after_add" "$dl_file" "$FETCH_USERINFO" "$FETCH_FILENAME" || rc=$?
     [ "$rc" -eq 0 ] || /usr/bin/rm -f -- "$dl_file"
     return "$rc"
 }
 
+# 受管目录不得经符号链接把含凭据的文件写入其他位置，例如面板目录。
+_sub_check_store() {
+    if [ -L "$CLASH_DATA_DIR" ] || [ -L "$CLASH_PROFILES_DIR" ] ||
+        [ -L "$CLASH_PROFILES_META" ] || [ ! -f "$CLASH_PROFILES_META" ]; then
+        _errorcat '请检查订阅目录和元数据文件，不能使用符号链接'
+        return 1
+    fi
+}
+
+# 仅在持锁子进程的发布阶段延迟中断，先完成提交或回滚。
+_sub_defer_interrupt() {
+    if [ "${_DIRECTORY_LOCK_PID:-}" = "$BASHPID" ]; then
+        trap 'interrupted=130' INT
+        trap 'interrupted=143' TERM
+        trap 'interrupted=129' HUP
+    fi
+}
+
 # 临界区：确定唯一名称/路径、落盘、写入元数据（可选立即启用）
 _sub_add_locked() {
     local name=$1 url=$2 use_after_add=$3 dl_file=$4 userinfo=$5 filename=$6
+    _sub_check_store || return 1
 
     # 下载期间可能已有并发操作占用了同名/同链接，锁内再权威校验一次
     if [ -n "$name" ]; then
@@ -631,14 +684,13 @@ _sub_add_locked() {
     }
 
     /bin/mkdir -p "$CLASH_PROFILES_DIR" || return 1
-    local profile_path
+    local profile_path now next_meta interrupted=0
     profile_path=$(_sub_filename "$name") || return 1
-    /bin/mv -T -- "$dl_file" "$profile_path" || return 1
-
-    local now
+    _sub_defer_interrupt
+    next_meta=$(mktemp -- "${CLASH_PROFILES_META}.update.XXXXXX") || return 1
     now=$(date +"%Y-%m-%d %H:%M:%S")
-    PROFILE_NAME=$name PROFILE_PATH=$profile_path PROFILE_URL=$url PROFILE_UPDATED=$now PROFILE_USERINFO=$userinfo \
-        "$BIN_YQ" -i '
+    if ! PROFILE_NAME=$name PROFILE_PATH=$profile_path PROFILE_URL=$url PROFILE_UPDATED=$now PROFILE_USERINFO=$userinfo \
+        "$BIN_YQ" '
             .profiles = (.profiles // []) +
             [{
               "name": strenv(PROFILE_NAME),
@@ -647,11 +699,20 @@ _sub_add_locked() {
               "updated": strenv(PROFILE_UPDATED),
               "userinfo": strenv(PROFILE_USERINFO)
             }]
-        ' "$CLASH_PROFILES_META" || {
-            /usr/bin/rm -f -- "$profile_path"
-            _errorcat "无法写入订阅记录：$name"
-            return 1
-        }
+        ' "$CLASH_PROFILES_META" >"$next_meta" || [ ! -s "$next_meta" ] || ! _sub_check_store ||
+        [ "$interrupted" -ne 0 ] || ! command mv -T -- "$dl_file" "$profile_path"; then
+        /usr/bin/rm -f -- "$next_meta"
+        [ "$interrupted" -eq 0 ] || return "$interrupted"
+        _errorcat "无法暂存订阅：$name"
+        return 1
+    fi
+    if [ "$interrupted" -ne 0 ] || ! command mv -fT -- "$next_meta" "$CLASH_PROFILES_META"; then
+        /usr/bin/rm -f -- "$next_meta" "$profile_path"
+        [ "$interrupted" -eq 0 ] || return "$interrupted"
+        _errorcat "无法写入订阅记录：$name"
+        return 1
+    fi
+    [ "$interrupted" -eq 0 ] || return "$interrupted"
 
     _logging_sub "➕ 已添加订阅：[$name]"
     _okcat '🎉' "订阅已添加：[$name]"
@@ -1063,6 +1124,7 @@ $_SUB_DL_DEBUG_HINT}"
         return 1
     fi
 
+    _sub_warn_insecure_share "$url"
     local dl_file=$_SUB_DL_FILE
     _with_profiles_lock _sub_update_locked "$name" "$url" "$path" "$dl_file" "$FETCH_USERINFO" "$old_url" "$selected" || rc=$?
     [ "$rc" -eq 0 ] || /usr/bin/rm -f -- "$dl_file"
@@ -1089,6 +1151,7 @@ _sub_updated_metadata() {
 
 _sub_check_profile_path() {
     local name=$1 path=$2 reserved
+    _sub_check_store || return 1
     reserved=$(_sub_other_paths "$name") || return 1
     reserved+=$(printf '\n%s' "$CLASH_PROFILES_META" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_BASE.bak" \
         "$CLASH_CONFIG_RUNTIME" "$CLASH_CONFIG_MIXIN" "$CLASH_PROFILES_LOG" "$CLASH_CONFIG_DEBUG" "$CLASH_CONFIG_DEBUG_RAW")
@@ -1140,12 +1203,7 @@ _sub_update_locked() {
 _sub_commit_profile() {
     local name=$1 path=$2 current=$3 dl_file=${4:-}
     local source=$2 stage profile_dir='' rc=0 failed=false interrupted=0
-    # 仅在持锁子进程的发布阶段延迟中断，先完成提交或回滚。
-    if [ "${_DIRECTORY_LOCK_PID:-}" = "$BASHPID" ]; then
-        trap 'interrupted=130' INT
-        trap 'interrupted=143' TERM
-        trap 'interrupted=129' HUP
-    fi
+    _sub_defer_interrupt
     stage=$(mktemp -d -- "${CLASH_PROFILES_META}.update.XXXXXX") || return 1
     if [ -n "$dl_file" ]; then
         # 历史订阅可能位于其他挂载点，下载文件在目标旁单独暂存。
