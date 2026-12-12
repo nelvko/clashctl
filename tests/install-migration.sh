@@ -121,17 +121,58 @@ assert_absent "$BRIDGE_LOCK_BASE/clashctl-operation-$EUID/operation.lock.d" 'ret
         "$BIN_KERNEL" "$CLASH_RESOURCES_DIR" "$CLASH_CONFIG_RUNTIME" "$CLASH_CONFIG_RUNTIME" >"$unit"
     chmod 0640 "$unit"
     cp -p "$unit" "$WORK_DIR/yq-unit.before"
-    if FAIL_YQ_RELOAD=1 _install_refresh_yq_condition; then fail 'yq unit reload failure was accepted'; fi
+    if FAIL_YQ_RELOAD=1 _install_refresh_systemd_unit; then fail 'yq unit reload failure was accepted'; fi
     cmp "$unit" "$WORK_DIR/yq-unit.before" || fail 'yq unit rollback changed the original'
-    _install_refresh_yq_condition || fail 'yq unit repair could not retry'
+    _install_refresh_systemd_unit || fail 'yq unit repair could not retry'
     assert_contains "$unit" "ExecCondition=$BIN_YQ -e '.tun.enable != true' $CLASH_CONFIG_RUNTIME" 'repaired yq condition'
     assert_eq 640 "$(stat -c %a "$unit")" 'repaired unit mode'
     grep -v '^ExecCondition=' "$WORK_DIR/yq-unit.before" >"$WORK_DIR/yq-unit.other-before"
     grep -v '^ExecCondition=' "$unit" >"$WORK_DIR/yq-unit.other-after"
     cmp "$WORK_DIR/yq-unit.other-before" "$WORK_DIR/yq-unit.other-after" || fail 'yq repair changed custom unit settings'
     cp "$unit" "$WORK_DIR/yq-unit.expected"
-    _install_refresh_yq_condition || fail 'repeated yq unit repair failed'
+    _install_refresh_systemd_unit || fail 'repeated yq unit repair failed'
     cmp "$unit" "$WORK_DIR/yq-unit.expected" || fail 'repeated yq unit repair changed the unit'
+)
+
+# 系统服务只迁移旧版本发布过的完整模板。重装不得接管手工定制的单元。
+(
+    . "$SOURCE_REPO/scripts/lib/service.sh"
+    export CLASHCTL_KERNEL=mihomo
+    service_manager=systemd
+    unit_path="$WORK_DIR/system.service"
+    _service_target() { printf '%s\n' "$unit_path"; }
+    systemctl() {
+        [ "$*" = daemon-reload ] || fail "unexpected system service operation: $*"
+        printf '%s\n' "$*" >>"$WORK_DIR/reloads"
+        if [ "${FAIL_RELOAD:-0}" = 1 ] && [ ! -e "$WORK_DIR/failed-reload" ]; then
+            touch "$WORK_DIR/failed-reload"
+            return 1
+        fi
+    }
+    mkdir -p "$WORK_DIR/old/scripts/init"
+    git -C "$SOURCE_REPO" show 690fd60:scripts/init/systemd.sh >"$WORK_DIR/old/scripts/init/systemd.sh"
+    CLASHCTL_SRC="$WORK_DIR/old" _render_service_unit "$unit_path"
+    chmod 0640 "$unit_path"
+    cp -p "$unit_path" "$WORK_DIR/old-unit"
+    printf 'Environment=CUSTOM=keep\n' >>"$unit_path"
+    cp "$unit_path" "$WORK_DIR/with-custom"
+    CLASHCTL_SRC=$SOURCE_REPO
+    _install_refresh_systemd_unit || fail 'custom unit prevented reinstall'
+    cmp "$unit_path" "$WORK_DIR/with-custom" || fail 'custom unit was overwritten'
+    assert_absent "$WORK_DIR/reloads" 'custom system unit caused a reload'
+    cp -p "$WORK_DIR/old-unit" "$unit_path"
+    if FAIL_RELOAD=1 _install_refresh_systemd_unit; then fail 'system daemon reload failure was ignored'; fi
+    cmp "$unit_path" "$WORK_DIR/old-unit" || fail 'system unit was not restored after reload failure'
+    _install_refresh_systemd_unit || fail 'system template repair failed'
+    _render_service_unit "$WORK_DIR/expected-unit"
+    cmp "$unit_path" "$WORK_DIR/expected-unit" || fail 'old system template was not updated'
+    assert_eq 640 "$(stat -c %a "$unit_path")" 'system unit permissions'
+    _install_refresh_systemd_unit || fail 'repeating system template repair failed'
+    assert_eq 3 "$(wc -l <"$WORK_DIR/reloads")" 'unnecessary daemon reload'
+    mv "$unit_path" "$WORK_DIR/other-unit"
+    ln -s "$WORK_DIR/other-unit" "$unit_path"
+    if _install_refresh_systemd_unit; then fail 'linked system unit accepted'; fi
+    cmp "$WORK_DIR/other-unit" "$WORK_DIR/expected-unit" || fail 'linked target changed'
 )
 
 # 首批 update 已使用 name 模型，但其旧交互 Shell 仍以 flock 写 data/。

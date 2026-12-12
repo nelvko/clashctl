@@ -763,30 +763,57 @@ _install_add_subscription() {
     fi
 }
 
-# 重装时同步 yq 的实际位置，只修改本安装的标准用户服务条件。
-_install_refresh_yq_condition() (
-    [ "$service_manager" = systemd-user ] || return 0
+# 只接受已发布的完整系统单元。还原渲染时替换的两行，再对照 690fd60 的模板。
+_install_legacy_systemd_template() {
+    local sum
+    sum=$(CMD="$BIN_KERNEL -d $CLASH_RESOURCES_DIR -f $CLASH_CONFIG_RUNTIME" KERNEL=$CLASHCTL_KERNEL awk '
+        $0 == "ExecStart=" ENVIRON["CMD"] { $0 = "ExecStart=placeholder_cmd_full" }
+        $0 == "Description=" ENVIRON["KERNEL"] " Daemon, A[nother] Clash Kernel." { $0 = "Description=placeholder_kernel_desc" }
+        { print }
+    ' "$1" | sha256sum) || return 1
+    [ "${sum%% *}" = bfb30f18ac53926d17b530891f5ea9c740e98e9c9a6145a842e5b84f8a6dcc5e ]
+}
+
+# 重装时升级已知系统单元，用户服务只同步 yq 的实际位置。保留定制与运行状态。
+_install_refresh_systemd_unit() (
+    case $service_manager in systemd | systemd-user) ;; *) return 0 ;; esac
     local unit work keep=false
     unit=$(_service_target) || return 1
-    [ -e "$unit" ] || return 0
-    [ ! -L "$unit" ] && _service_definition_is_owned "$unit" || return 1
+    [ -e "$unit" ] || [ -L "$unit" ] || return 0
+    [ -f "$unit" ] && [ ! -L "$unit" ] && _service_definition_is_owned "$unit" || return 1
     work=$(mktemp -d) || return 1
     trap '[ "$keep" = true ] || rm -rf -- "$work"' EXIT
-    YQ_PATH=$BIN_YQ CONFIG_PATH=$CLASH_CONFIG_RUNTIME awk '
-        /^ExecCondition=[^[:space:]]*\/yq -e / &&
-        substr($0, index($0, " -e ")) == " -e \047.tun.enable != true\047 " ENVIRON["CONFIG_PATH"] {
-            print "ExecCondition=" ENVIRON["YQ_PATH"] " -e \047.tun.enable != true\047 " ENVIRON["CONFIG_PATH"]; next
-        }
-        { print }
-    ' "$unit" >"$work/new" || return 1
-    cmp -s -- "$unit" "$work/new" && return 0
-    cp -p -- "$unit" "$work/previous" &&
-        chmod "$(stat -c %a -- "$unit")" "$work/new" &&
+    cp -p -- "$unit" "$work/previous" || return 1
+    if [ "$service_manager" = systemd ]; then
+        _render_service_unit "$work/new" || return 1
+        cmp -s -- "$work/previous" "$work/new" && return 0
+        if ! _install_legacy_systemd_template "$work/previous"; then
+            _install_ui_warn "当前系统服务与旧版标准模板不同，已保留原文件，请检查网络启动顺序：$unit"
+            return 0
+        fi
+    else
+        YQ_PATH=$BIN_YQ CONFIG_PATH=$CLASH_CONFIG_RUNTIME awk '
+            /^ExecCondition=[^[:space:]]*\/yq -e / &&
+            substr($0, index($0, " -e ")) == " -e \047.tun.enable != true\047 " ENVIRON["CONFIG_PATH"] {
+                print "ExecCondition=" ENVIRON["YQ_PATH"] " -e \047.tun.enable != true\047 " ENVIRON["CONFIG_PATH"]; next
+            }
+            { print }
+        ' "$work/previous" >"$work/new" || return 1
+        cmp -s -- "$work/previous" "$work/new" && return 0
+    fi
+    [ "$(stat -c %u -- "$work/previous")" = "$EUID" ] || return 1
+    chmod "$(stat -c %a -- "$work/previous")" "$work/new" || return 1
+    if [ "$(stat -c %g -- "$work/previous")" != "$(stat -c %g -- "$work/new")" ]; then
+        chgrp "$(stat -c %g -- "$work/previous")" "$work/new" || return 1
+    fi
+    trap '' INT TERM HUP
+    [ ! -L "$unit" ] && cmp -s -- "$unit" "$work/previous" &&
         _install_migration_restore_file "$work/new" "$unit" || return 1
     if ! _install_migration_reload; then
-        if ! { _install_migration_restore_file "$work/previous" "$unit" && _install_migration_reload; }; then
+        if ! { [ ! -L "$unit" ] && cmp -s -- "$unit" "$work/new" &&
+            _install_migration_restore_file "$work/previous" "$unit" && _install_migration_reload; }; then
             keep=true
-            _ui_error "服务条件恢复失败，请保留备份：$work"
+            _ui_error "服务单元恢复失败，请保留备份：$work"
         fi
         return 1
     fi
@@ -824,7 +851,9 @@ _install_initialize() {
             _install_ui_step '修复缺失或不兼容的 yq'
             prepare_zip yq || return 1
         fi
-        _install_refresh_yq_condition || return 1
+        if [ "$selected_service" = "$service_manager" ]; then
+            _install_refresh_systemd_unit || return 1
+        fi
         # 重装可补回缺失文件；已有内核始终保留，迁移模块不下载内核。
         if [ ! -e "$BIN_KERNEL" ] && [ ! -L "$BIN_KERNEL" ]; then
             _install_ui_step '修复缺失的内核文件'
