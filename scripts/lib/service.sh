@@ -18,6 +18,38 @@ service_manager=
 service_log_path=
 service_pid_path=
 
+_service_systemd() {
+    local command=$1
+    shift
+    if [ "$service_manager" = systemd-user ]; then
+        "$command" --user "$@"
+    else
+        "$command" "$@"
+    fi
+}
+
+# 把 start、stop、status 转成各服务管理器的命令，保留后端的退出码。
+_service_ctl() {
+    local action=$1
+    shift
+    case "$service_manager" in
+    systemd | systemd-user) _service_systemd systemctl "$action" "$CLASHCTL_KERNEL" "$@" ;;
+    sysvinit) service "$CLASHCTL_KERNEL" "$action" "$@" ;;
+    openrc) rc-service "$CLASHCTL_KERNEL" "$action" "$@" ;;
+    runit)
+        case $action in start) action=up ;; stop) action=down ;; esac
+        sv "$action" "$CLASHCTL_KERNEL" "$@"
+        ;;
+    *) return 1 ;;
+    esac
+}
+
+_service_daemon_reload() {
+    case "$service_manager" in
+    systemd | systemd-user) _service_systemd systemctl daemon-reload ;;
+    esac
+}
+
 _service_run_without_operation_lock() {
     if [ -z "${CLASHCTL_OPERATION_LOCK_DIR:-}" ]; then
         "$@"
@@ -46,7 +78,7 @@ _service_privileged_pid() {
 _service_systemctl_property() {
     local property=$1 output
     shift
-    output=$(systemctl "$@" -p "$property") || return 1
+    output=$(_service_systemd systemctl "$@" -p "$property") || return 1
     case "$output" in
     "$property="*) printf '%s\n' "${output#*=}" ;;
     *) return 1 ;;
@@ -58,12 +90,11 @@ service_main_pid() {
     detect_service_manager
     local pid='' expected_argv record
     case "$service_manager" in
-    systemd) pid=$(_service_systemctl_property MainPID show "$CLASHCTL_KERNEL" 2>/dev/null) || return 1 ;;
-    systemd-user)
-        if _service_privileged_marker_exists; then
+    systemd | systemd-user)
+        if [ "$service_manager" = systemd-user ] && _service_privileged_marker_exists; then
             pid=$(_service_privileged_pid) || return 1
         else
-            pid=$(_service_systemctl_property MainPID --user show "$CLASHCTL_KERNEL" 2>/dev/null) || return 1
+            pid=$(_service_systemctl_property MainPID show "$CLASHCTL_KERNEL" 2>/dev/null) || return 1
         fi
         ;;
     runit) pid=$(sv status "$CLASHCTL_KERNEL" 2>/dev/null | sed -n 's/.*(pid \([0-9]*\)).*/\1/p') ;;
@@ -156,10 +187,10 @@ _service_privileged_marker_exists() {
 
 # 只读连接探测；degraded 仍可用。用户模板的 ExecCondition 要求 systemd >= 243。
 service_user_available() {
-    local version
+    local version service_manager=systemd-user
     command -v systemctl >/dev/null 2>&1 || return 1
-    systemctl --user show-environment >/dev/null 2>&1 || return 1
-    version=$(_service_systemctl_property Version --user show 2>/dev/null) || return 1
+    _service_systemd systemctl show-environment >/dev/null 2>&1 || return 1
+    version=$(_service_systemctl_property Version show 2>/dev/null) || return 1
     [[ $version =~ ^([0-9]+)([[:space:].+~-]|$) ]] || return 1
     version=${BASH_REMATCH[1]}
     [ "${#version}" -le 5 ] && [ "$((10#$version))" -ge 243 ]
@@ -266,26 +297,16 @@ service_start() {
         _service_privileged_marker_exists && return 0
         if _is_tun_enabled; then
             service_sudo_start
-        else
-            _service_run_without_operation_lock systemctl --user start "$CLASHCTL_KERNEL"
+            return
         fi
-        ;;
-    systemd)
-        _service_run_without_operation_lock systemctl start "$CLASHCTL_KERNEL"
-        ;;
-    sysvinit)
-        _service_run_without_operation_lock service "$CLASHCTL_KERNEL" start
-        ;;
-    openrc)
-        _service_run_without_operation_lock rc-service "$CLASHCTL_KERNEL" start
         ;;
     runit)
         # runit 需要先加入监督目录才能启动；此时主配置与 runtime 必须已有效。
         _valid_config "$CLASH_CONFIG_RUNTIME" || return 1
         service_enable || return 1
-        _service_run_without_operation_lock sv up "$CLASHCTL_KERNEL"
         ;;
-    nohup | *)
+    systemd | sysvinit | openrc) ;;
+    *)
         if [ "$service_manager" = nohup ] && ! _is_root; then
             _service_privileged_marker_exists && return 0
             # 从用户服务切回 nohup 或停止后重启时，沿用已保存的 TUN 配置。
@@ -303,6 +324,7 @@ service_start() {
         return "$rc"
         ;;
     esac
+    _service_run_without_operation_lock _service_ctl start
 }
 
 service_sudo_start() {
@@ -314,7 +336,7 @@ service_sudo_start() {
     detect_service_manager
     # 显式 stop 会取消 Restart=on-failure，随后再启动 helper，避免双实例。
     if [ "$service_manager" = systemd-user ]; then
-        systemctl --user stop "$CLASHCTL_KERNEL" || return 1
+        _service_ctl stop || return 1
     fi
     local owner_uid helper rc=0
     owner_uid=$(id -u) || return 1
@@ -350,25 +372,16 @@ service_stop() {
     case "$service_manager" in
     systemd-user)
         local rc=0
-        systemctl --user stop "$CLASHCTL_KERNEL" || rc=$?
+        _service_ctl stop || rc=$?
         if _service_privileged_marker_exists; then
             service_sudo_stop || rc=$?
         fi
         return "$rc"
         ;;
-    systemd)
-        systemctl stop "$CLASHCTL_KERNEL"
+    systemd | sysvinit | openrc | runit)
+        _service_ctl stop
         ;;
-    sysvinit)
-        service "$CLASHCTL_KERNEL" stop
-        ;;
-    openrc)
-        rc-service "$CLASHCTL_KERNEL" stop
-        ;;
-    runit)
-        sv down "$CLASHCTL_KERNEL"
-        ;;
-    nohup | *)
+    *)
         local lock rc=0
         /usr/bin/install -d "$(dirname -- "$service_pid_path")" || return 1
         _service_process_lock_acquire "$service_pid_path" || return 1
@@ -383,26 +396,14 @@ service_stop() {
 service_status() {
     detect_service_manager
     case "$service_manager" in
-    systemd-user)
-        if _service_privileged_marker_exists; then
+    systemd | systemd-user | sysvinit | openrc | runit)
+        if [ "$service_manager" = systemd-user ] && _service_privileged_marker_exists; then
             printf '%s\n' "$CLASHCTL_KERNEL 正以特权模式运行（TUN helper；用户服务已停止）"
         else
-            systemctl --user status "$CLASHCTL_KERNEL" "$@"
+            _service_ctl status "$@"
         fi
         ;;
-    systemd)
-        systemctl status "$CLASHCTL_KERNEL" "$@"
-        ;;
-    sysvinit)
-        service "$CLASHCTL_KERNEL" status "$@"
-        ;;
-    openrc)
-        rc-service "$CLASHCTL_KERNEL" status "$@"
-        ;;
-    runit)
-        sv status "$CLASHCTL_KERNEL" "$@"
-        ;;
-    nohup | *)
+    *)
         local pid
         pid=$(_service_owned_pids) || pid=
         if [ -n "$pid" ]; then
@@ -419,25 +420,15 @@ service_status() {
 service_is_active() {
     detect_service_manager
     case "$service_manager" in
-    systemd-user)
-        _service_privileged_marker_exists ||
-            systemctl --user is-active "$CLASHCTL_KERNEL" >/dev/null 2>&1
+    systemd | systemd-user)
+        if [ "$service_manager" = systemd-user ] && _service_privileged_marker_exists; then
+            return 0
+        fi
+        _service_ctl is-active >/dev/null 2>&1
         ;;
-    systemd)
-        systemctl is-active "$CLASHCTL_KERNEL" >/dev/null 2>&1
-        ;;
-    sysvinit)
-        service "$CLASHCTL_KERNEL" status >/dev/null 2>&1
-        ;;
-    openrc)
-        rc-service "$CLASHCTL_KERNEL" status >/dev/null 2>&1
-        ;;
-    runit)
-        sv status "$CLASHCTL_KERNEL" 2>/dev/null | grep -qs '^run'
-        ;;
-    nohup | *)
-        _service_owned_pids >/dev/null 2>&1 || _service_privileged_marker_exists
-        ;;
+    sysvinit | openrc) _service_ctl status >/dev/null 2>&1 ;;
+    runit) _service_ctl status 2>/dev/null | grep -qs '^run' ;;
+    *) _service_owned_pids >/dev/null 2>&1 || _service_privileged_marker_exists ;;
     esac
 }
 
@@ -448,15 +439,11 @@ service_state() {
     local output rc=0 state
     case "$service_manager" in
     systemd | systemd-user)
-        if [ "$service_manager" = systemd-user ]; then
-            if _service_privileged_marker_exists; then
-                printf 'running\n'
-                return 0
-            fi
-            output=$(systemctl --user is-active "$CLASHCTL_KERNEL" 2>/dev/null) || rc=$?
-        else
-            output=$(systemctl is-active "$CLASHCTL_KERNEL" 2>/dev/null) || rc=$?
+        if [ "$service_manager" = systemd-user ] && _service_privileged_marker_exists; then
+            printf 'running\n'
+            return 0
         fi
+        output=$(_service_ctl is-active 2>/dev/null) || rc=$?
         case "$rc:$output" in
         0:active | 0:reloading | 0:refreshing) state=running ;;
         3:inactive) state=stopped ;;
@@ -467,7 +454,7 @@ service_state() {
         esac
         ;;
     sysvinit)
-        service "$CLASHCTL_KERNEL" status >/dev/null 2>&1 || rc=$?
+        _service_ctl status >/dev/null 2>&1 || rc=$?
         # LSB status：1 为进程已死但 PID 文件残留，2 为锁文件残留，3 为未运行。
         case "$rc" in
         0) state=running ;;
@@ -476,7 +463,7 @@ service_state() {
         esac
         ;;
     openrc)
-        rc-service "$CLASHCTL_KERNEL" status >/dev/null 2>&1 || rc=$?
+        _service_ctl status >/dev/null 2>&1 || rc=$?
         # openrc-run 的原生状态码还包括过渡、闲置与进程崩溃。
         case "$rc" in
         0) state=running ;;
@@ -489,7 +476,7 @@ service_state() {
         esac
         ;;
     runit)
-        output=$(sv status "$CLASHCTL_KERNEL" 2>/dev/null) || return 1
+        output=$(_service_ctl status 2>/dev/null) || return 1
         case "$output" in
         run:*) state=running ;;
         down:*) state=stopped ;;
@@ -612,24 +599,31 @@ service_enable() {
     return "$rc"
 }
 
+_service_sysv_rc() {
+    if command -v chkconfig >/dev/null 2>&1; then
+        case $1 in
+        enable) chkconfig --add "$CLASHCTL_KERNEL" && chkconfig "$CLASHCTL_KERNEL" on ;;
+        disable) chkconfig "$CLASHCTL_KERNEL" off ;;
+        remove) chkconfig --del "$CLASHCTL_KERNEL" ;;
+        esac
+    elif command -v update-rc.d >/dev/null 2>&1; then
+        case $1 in
+        enable) update-rc.d "$CLASHCTL_KERNEL" defaults && update-rc.d "$CLASHCTL_KERNEL" enable ;;
+        disable) update-rc.d "$CLASHCTL_KERNEL" disable ;;
+        remove) update-rc.d -f "$CLASHCTL_KERNEL" remove ;;
+        esac
+    else
+        return 127
+    fi >/dev/null
+}
+
 _service_enable() {
     case "$service_manager" in
-    systemd-user)
-        systemctl --user enable --quiet "$CLASHCTL_KERNEL"
-        ;;
-    systemd)
-        systemctl enable --quiet "$CLASHCTL_KERNEL"
+    systemd | systemd-user)
+        _service_systemd systemctl enable --quiet "$CLASHCTL_KERNEL"
         ;;
     sysvinit)
-        if command -v chkconfig >/dev/null 2>&1; then
-            chkconfig --add "$CLASHCTL_KERNEL" >/dev/null &&
-                chkconfig "$CLASHCTL_KERNEL" on >/dev/null
-        elif command -v update-rc.d >/dev/null 2>&1; then
-            update-rc.d "$CLASHCTL_KERNEL" defaults >/dev/null &&
-                update-rc.d "$CLASHCTL_KERNEL" enable >/dev/null
-        else
-            return 127
-        fi
+        _service_sysv_rc enable
         ;;
     openrc)
         rc-update add "$CLASHCTL_KERNEL" default >/dev/null
@@ -645,7 +639,7 @@ _service_enable() {
         /usr/bin/install -d "$(dirname -- "$enable_link")" &&
             _service_atomic_symlink "$desired_target" "$enable_link"
         ;;
-    nohup | *)
+    *)
         return 0
         ;;
     esac
@@ -654,20 +648,11 @@ _service_enable() {
 service_disable() {
     detect_service_manager
     case "$service_manager" in
-    systemd-user)
-        systemctl --user disable --quiet "$CLASHCTL_KERNEL"
-        ;;
-    systemd)
-        systemctl disable --quiet "$CLASHCTL_KERNEL"
+    systemd | systemd-user)
+        _service_systemd systemctl disable --quiet "$CLASHCTL_KERNEL"
         ;;
     sysvinit)
-        if command -v chkconfig >/dev/null 2>&1; then
-            chkconfig "$CLASHCTL_KERNEL" off >/dev/null
-        elif command -v update-rc.d >/dev/null 2>&1; then
-            update-rc.d "$CLASHCTL_KERNEL" disable >/dev/null
-        else
-            return 127
-        fi
+        _service_sysv_rc disable
         ;;
     openrc)
         rc-update del "$CLASHCTL_KERNEL" default >/dev/null
@@ -685,7 +670,7 @@ service_disable() {
         fi
         command rm -f -- "$enable_link"
         ;;
-    nohup | *)
+    *)
         return 0
         ;;
     esac
@@ -693,64 +678,35 @@ service_disable() {
 
 _service_unregister() {
     detect_service_manager
+    [ "$service_manager" != sysvinit ] || _service_sysv_rc remove
+}
+
+_service_uses_journal() {
     case "$service_manager" in
-    sysvinit)
-        if command -v chkconfig >/dev/null 2>&1; then
-            chkconfig --del "$CLASHCTL_KERNEL" >/dev/null
-        elif command -v update-rc.d >/dev/null 2>&1; then
-            update-rc.d -f "$CLASHCTL_KERNEL" remove >/dev/null
-        else
-            return 127
-        fi
-        ;;
-    *) return 0 ;;
+    systemd) return 0 ;;
+    systemd-user) ! _service_uses_privileged_log ;;
+    *) return 1 ;;
     esac
 }
 
 service_log() {
     detect_service_manager
-    case "$service_manager" in
-    systemd-user)
-        if _service_uses_privileged_log; then
-            if [ $# -gt 0 ]; then
-                tail "$@" "$service_log_path"
-            else
-                less "$service_log_path"
-            fi
-        else
-            journalctl --user -u "$CLASHCTL_KERNEL" "$@"
-        fi
-        ;;
-    systemd)
-        journalctl -u "$CLASHCTL_KERNEL" "$@"
-        ;;
-    *)
-        [ $# -gt 0 ] && {
-            tail "$@" "$service_log_path"
-            return
-        }
+    if _service_uses_journal; then
+        _service_systemd journalctl -u "$CLASHCTL_KERNEL" "$@"
+    elif [ $# -gt 0 ]; then
+        tail "$@" "$service_log_path"
+    else
         less "$service_log_path"
-        ;;
-    esac
+    fi
 }
 
 service_follow_log() {
     detect_service_manager
-    case "$service_manager" in
-    systemd-user)
-        if _service_uses_privileged_log; then
-            tail -f -n 0 "$service_log_path"
-        else
-            journalctl --user -u "$CLASHCTL_KERNEL" -q -f -n 0
-        fi
-        ;;
-    systemd)
-        journalctl -u "$CLASHCTL_KERNEL" -q -f -n 0
-        ;;
-    *)
+    if _service_uses_journal; then
+        _service_systemd journalctl -u "$CLASHCTL_KERNEL" -q -f -n 0
+    else
         tail -f -n 0 "$service_log_path"
-        ;;
-    esac
+    fi
 }
 
 _service_uses_privileged_log() {
@@ -760,17 +716,13 @@ _service_uses_privileged_log() {
 
 service_log_location() {
     detect_service_manager
-    case "$service_manager" in
-    systemd) printf 'journalctl -u %s\n' "$CLASHCTL_KERNEL" ;;
-    systemd-user)
-        if _service_uses_privileged_log; then
-            printf '%s\n' "$service_log_path"
-        else
-            printf 'journalctl --user -u %s\n' "$CLASHCTL_KERNEL"
-        fi
-        ;;
-    *) printf '%s\n' "$service_log_path" ;;
-    esac
+    if ! _service_uses_journal; then
+        printf '%s\n' "$service_log_path"
+    elif [ "$service_manager" = systemd-user ]; then
+        printf 'journalctl --user -u %s\n' "$CLASHCTL_KERNEL"
+    else
+        printf 'journalctl -u %s\n' "$CLASHCTL_KERNEL"
+    fi
 }
 
 _service_target() {
@@ -876,11 +828,7 @@ _service_check_conflict() {
         return 1
     fi
     if [ "$service_manager" = systemd ] || [ "$service_manager" = systemd-user ]; then
-        if [ "$service_manager" = systemd-user ]; then
-            fragment=$(_service_systemctl_property FragmentPath --user show "$CLASHCTL_KERNEL.service") || return 1
-        else
-            fragment=$(_service_systemctl_property FragmentPath show "$CLASHCTL_KERNEL.service") || return 1
-        fi
+        fragment=$(_service_systemctl_property FragmentPath show "$CLASHCTL_KERNEL.service") || return 1
         [ -z "$fragment" ] || { _ui_error "同名服务已存在：$fragment"; return 1; }
     fi
 }
@@ -895,8 +843,7 @@ install_service() (
     _render_service_unit "$candidate" || return 1
     case "$service_manager" in systemd | systemd-user) mode=0644 ;; esac
     install -D -m "$mode" "$candidate" "$target" || return 1
-    [ "$service_manager" != systemd ] || systemctl daemon-reload || return 1
-    [ "$service_manager" != systemd-user ] || systemctl --user daemon-reload || return 1
+    _service_daemon_reload || return 1
     # 这里只注册服务；有效配置启动成功后才设置自启。
     return 0
 )
@@ -922,7 +869,5 @@ uninstall_service() {
     service_disable || return 1
     _service_unregister || return 1
     rm -f -- "$target" || return 1
-    [ "$service_manager" != systemd ] || systemctl daemon-reload || return 1
-    [ "$service_manager" != systemd-user ] || systemctl --user daemon-reload || return 1
-    return 0
+    _service_daemon_reload || return 1
 }
