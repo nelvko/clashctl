@@ -297,13 +297,35 @@ _sub_validate_name() {
     return 0
 }
 
+# 缓存可能被手动清理。只要记录还在，原路径就不能分配给另一条订阅。
+_sub_other_paths() {
+    PROFILE_NAME=$1 "$BIN_YQ" '
+        .profiles // [] | .[] |
+        select((.name | tostring | @base64) != (strenv(PROFILE_NAME) | @base64)) |
+        .path // ""
+    ' "$CLASH_PROFILES_META"
+}
+
+_sub_path_taken() {
+    local path=$1 other
+    while IFS= read -r other; do
+        [ -n "$other" ] || continue
+        if [ "$path" = "$other" ] || [ "$path" -ef "$other" ] ||
+            { [ "${path##*/}" = "${other##*/}" ] && [ "${path%/*}" -ef "${other%/*}" ]; }; then
+            return 0
+        fi
+    done <<<"$2"
+    return 1
+}
+
 # 由名称派生安全的磁盘文件路径（非 [A-Za-z0-9._-] → _，冲突追加 -2/-3…）
 _sub_filename() {
-    local name=$1 safe path n=1
+    local name=$1 safe path reserved n=1
+    reserved=$(_sub_other_paths "$name") || return 1
     safe=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')
     [ -z "$safe" ] && safe=sub
     path="${CLASH_PROFILES_DIR}/${safe}.yaml"
-    while [ -e "$path" ]; do
+    while [ -e "$path" ] || [ -L "$path" ] || _sub_path_taken "$path" "$reserved"; do
         n=$((n + 1))
         path="${CLASH_PROFILES_DIR}/${safe}-${n}.yaml"
     done
@@ -601,10 +623,10 @@ _sub_add_locked() {
         return 1
     }
 
-    /bin/mkdir -p "$CLASH_PROFILES_DIR"
+    /bin/mkdir -p "$CLASH_PROFILES_DIR" || return 1
     local profile_path
-    profile_path=$(_sub_filename "$name")
-    /bin/mv "$dl_file" "$profile_path"
+    profile_path=$(_sub_filename "$name") || return 1
+    /bin/mv -T -- "$dl_file" "$profile_path" || return 1
 
     local now
     now=$(date +"%Y-%m-%d %H:%M:%S")
@@ -618,7 +640,11 @@ _sub_add_locked() {
               "updated": strenv(PROFILE_UPDATED),
               "userinfo": strenv(PROFILE_USERINFO)
             }]
-        ' "$CLASH_PROFILES_META"
+        ' "$CLASH_PROFILES_META" || {
+            /usr/bin/rm -f -- "$profile_path"
+            _errorcat "无法写入订阅记录：$name"
+            return 1
+        }
 
     _logging_sub "➕ 已添加订阅：[$name]"
     _okcat '🎉' "订阅已添加：[$name]"
@@ -669,10 +695,13 @@ _sub_del_locked() {
     }
 
     local path
-    path=$(_sub_get "$name" path)
-
-    /usr/bin/rm -f "$path"
-    PROFILE_NAME=$name "$BIN_YQ" -i "del(.profiles[] | $_SUB_SELECT_PROFILE)" "$CLASH_PROFILES_META"
+    path=$(_sub_get "$name" path) || return 1
+    _sub_check_profile_path "$name" "$path" || return 1
+    PROFILE_NAME=$name "$BIN_YQ" -i "del(.profiles[] | $_SUB_SELECT_PROFILE)" "$CLASH_PROFILES_META" || return 1
+    /usr/bin/rm -f -- "$path" || {
+        _errorcat "订阅记录已删除，但未能清理配置文件：$path"
+        return 1
+    }
     _logging_sub "➖ 已删除订阅：[$name]"
     _okcat '🎉' "订阅已删除：[$name]"
 }
@@ -1051,13 +1080,16 @@ _sub_updated_metadata() {
         ' "$CLASH_PROFILES_META"
 }
 
-_sub_update_path_safe() {
-    local path=$1 protected
-    [ -n "$path" ] && [ ! -L "$path" ] && { [ ! -e "$path" ] || [ -f "$path" ]; } || return 1
-    for protected in "$CLASH_PROFILES_META" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_BASE.bak" \
-        "$CLASH_CONFIG_RUNTIME" "$CLASH_CONFIG_MIXIN" "$CLASH_PROFILES_LOG"; do
-        if [ "$path" = "$protected" ] || [ "$path" -ef "$protected" ]; then return 1; fi
-    done
+_sub_check_profile_path() {
+    local name=$1 path=$2 reserved
+    reserved=$(_sub_other_paths "$name") || return 1
+    reserved+=$(printf '\n%s' "$CLASH_PROFILES_META" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_BASE.bak" \
+        "$CLASH_CONFIG_RUNTIME" "$CLASH_CONFIG_MIXIN" "$CLASH_PROFILES_LOG" "$CLASH_CONFIG_DEBUG" "$CLASH_CONFIG_DEBUG_RAW")
+    if [ -z "$path" ] || [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; } ||
+        _sub_path_taken "$path" "$reserved"; then
+        _errorcat "订阅配置路径无效或已被占用：$name"
+        return 1
+    fi
 }
 
 # next 位于目标文件所在文件系统的私有暂存目录中。先写好所有新文件和备份，再逐个改名。
@@ -1093,10 +1125,7 @@ _sub_update_locked() {
         return 1
     fi
     _sub_check_replacement "$old_url" "$url" || return 1
-    if ! _sub_update_path_safe "$path"; then
-        _errorcat "订阅配置路径无效：$name"
-        return 1
-    fi
+    _sub_check_profile_path "$name" "$path" || return 1
     _sub_commit_profile "$name" "$path" "$current" "$dl_file" "$url" "$userinfo" "$old_url"
 }
 

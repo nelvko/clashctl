@@ -127,11 +127,39 @@ printf 'mode: rule\n' >"$CLASH_CONFIG_MIXIN"
     [ "$rc" = 143 ] || fail 'deletion lost interrupt status'
     assert_unchanged
 )
-# 损坏的订阅路径不能覆盖运行文件，硬链接也必须拒绝。
+# 旧订阅的缓存即使缺失，仍须保留路径。重名的本地文件不能抢占该路径。
+rm -- "$primary"
+clashsub add --raw --name primary "$new" >"$out" 2>&1 || fail 'could not add a colliding profile'
+[ "$(_sub_get primary path)" = "$CLASH_PROFILES_DIR/primary-2.yaml" ] || fail 'missing cache path reused'
+[ ! -e "$primary" ] || fail 'addition replaced the missing cache of a different profile'
+clashsub del primary >"$out" 2>&1 || fail 'could not delete new profile'
+cp "$WORK_DIR/before/profiles.yaml" "$CLASH_PROFILES_META"
+cp "$WORK_DIR/before/profiles/primary.yaml" "$primary"
+assert_unchanged
+
+# 记录写入失败时，不留下无主缓存，也不删除已有缓存。
+(
+    fail_edit() {
+        [ "$1" != -i ] || return 1
+        "${TEST_YQ:-yq}" "$@"
+    }
+    if BIN_YQ=fail_edit clashsub add --raw --name third "$new" >"$out" 2>&1; then fail 'add ignored metadata error'; fi
+    [ ! -e "$CLASH_PROFILES_DIR/third.yaml" ] || fail 'failed addition left an orphan'
+    if BIN_YQ=fail_edit clashsub del 备用 >"$out" 2>&1; then fail 'delete ignored metadata error'; fi
+    assert_unchanged
+)
+
+# 损坏的订阅路径不能覆盖或删除运行文件、其他订阅，硬链接也必须拒绝。
 ln "$CLASH_CONFIG_RUNTIME" "$WORK_DIR/alias"
-for alias in "$CLASH_PROFILES_META" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_RUNTIME" "$CLASH_CONFIG_MIXIN" "$WORK_DIR/alias"; do
+ln "$primary" "$WORK_DIR/shared"
+for alias in "$CLASH_PROFILES_META" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_RUNTIME" "$CLASH_CONFIG_MIXIN" \
+    "$WORK_DIR/alias" "$primary" "$WORK_DIR/shared" "$CLASH_PROFILES_DIR/./primary.yaml"; do
     ALIAS_PATH=$alias "$BIN_YQ" -i '.profiles[1].path = strenv(ALIAS_PATH)' "$CLASH_PROFILES_META"
+    cp "$CLASH_PROFILES_META" "$WORK_DIR/aliased"
     reject 备用 --url "$new"
+    if clashsub del 备用 >"$out" 2>&1; then fail 'unsafe deletion succeeded'; fi
+    cmp "$WORK_DIR/aliased" "$CLASH_PROFILES_META" || fail 'unsafe operation changed metadata'
+    [ -f "$alias" ] || fail 'deletion removed shared file'
     cp "$WORK_DIR/before/profiles.yaml" "$CLASH_PROFILES_META"
     assert_unchanged
 done
