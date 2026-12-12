@@ -27,16 +27,17 @@ _node_curl() {
     case $2 in
     /proxies) printf '%s' '{"proxies":{"原有":{"type":"Http"},"组":{"all":["原有"],"type":"Selector"},"仅组":{"all":["原有"],"type":"Selector"},"HK1":{"type":"Http"}}}' ;;
     /providers/proxies) cat "$providers" ;;
-    /providers/proxies/*/healthcheck\?*)
+    /providers/proxies/*/healthcheck\?* | /proxies/*/delay\?*)
         case ${HEALTH_STATUS:-200} in
-        200) printf '{"delay":19}' ;;
+        200)
+            if [[ $2 = /providers/* ]]; then printf '{"delay":19}'; else printf '{"delay":31}'; fi ;;
         invalid) printf '{}\n200'; return ;;
+        text) printf '{"delay":"private diagnostic"}\n200'; return ;;
         offline) return 7 ;;
         *) printf '{"message":"private diagnostic"}' ;;
         esac
         [ "${3:-}" != -w ] || printf '\n%s' "${HEALTH_STATUS:-200}" ;;
-    /proxies/*/delay\?*) printf '{"delay":31}' ;;
-    /group/*/delay\?*) printf '{"原有":41}\n200' ;;
+    /group/*/delay\?*) printf '{"原有":41}\n%s' "${GROUP_STATUS:-200}" ;;
     /proxies/*) printf '{"all":["原有"]}' ;;
     *) return 1 ;;
     esac
@@ -68,6 +69,20 @@ check_delay 1 '不存在' -p 'H*'
     HEALTH_STATUS=invalid check_delay 1 '响应无效' -p '节点 ?*/#'
     HEALTH_STATUS=offline check_delay 1 '请求失败' -p '节点 ?*/#'
     HEALTH_STATUS=504 check_delay 0 '超时' -p '节点 ?*/#'
+    for node in 原有 '节点 ?*/#'; do
+        HEALTH_STATUS=503 check_delay 1 'HTTP 503' -p "$node"
+        assert_not_contains "$output" '超时' 'TLS failure reported as timeout'
+        assert_not_contains "$output" 'private diagnostic' 'controller body leaked'
+        HEALTH_STATUS=text check_delay 1 '响应无效' -p "$node"
+        assert_not_contains "$output" 'private diagnostic' 'invalid delay leaked'
+    done
+    HEALTH_STATUS=401 check_delay 1 'HTTP 401' 原有
+    HEALTH_STATUS=404 check_delay 1 'HTTP 404' -p 原有
+    HEALTH_STATUS=offline check_delay 1 '请求失败' -p 原有
+    HEALTH_STATUS=504 check_delay 0 '超时' -p 原有
+    GROUP_STATUS=404 HEALTH_STATUS=503 check_delay 0 '失败' -g 组
+    assert_contains "$output" '原有' 'old group API lost a failed node'
+    assert_not_contains "$output" '超时' 'old group API reported a failed node as timeout'
 )
 check_delay 0 31ms -p 原有
 assert_not_contains "$requests" /providers/ 'top-level node takes precedence'

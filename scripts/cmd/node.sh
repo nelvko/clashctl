@@ -793,12 +793,15 @@ _node_print_delays() {
         if [[ "$delay" =~ ^[0-9]+$ ]] && [ "$delay" -gt 0 ]; then
             printf '%010d\t%s\t%s\n' "$delay" "$name" "$delay"
         else
-            printf '%010d\t%s\t%s\n' 9999999999 "$name" "timeout"
+            printf '%010d\t%s\t%s\n' 9999999999 "$name" "$(_node_delay_label "$delay")"
         fi
     done | sort -n | {
         local disp color text
         while IFS=$'\t' read -r _ name disp; do
-            if [ "$disp" = timeout ]; then
+            if [ "$disp" = failed ]; then
+                color=#f92f60
+                text=$(printf '  ✗ %-26s 失败' "$name")
+            elif [ "$disp" = timeout ]; then
                 color=#f92f60
                 text=$(printf '  ✗ %-26s 超时' "$name")
             elif [ "$disp" -lt 200 ]; then
@@ -820,6 +823,8 @@ _node_delay_label() {
     local delay=$1
     if [[ "$delay" =~ ^[0-9]+$ ]] && [ "$delay" -gt 0 ]; then
         printf '%sms' "$delay"
+    elif [ "$delay" = failed ]; then
+        printf 'failed'
     else
         printf 'timeout'
     fi
@@ -883,28 +888,28 @@ _node_delay_primary() {
 _node_delay_one() {
     local name=$1 qs=$2 provider=${3:-} enc endpoint resp code delay
     enc=$(_node_urlencode "$name")
-    if [ -z "$provider" ]; then
-        resp=$(_node_curl GET "/proxies/$enc/delay?$qs")
-        delay=$("$BIN_YQ" -p json '.delay // ""' <<<"$resp" 2>/dev/null)
-    else
+    endpoint="/proxies/$enc/delay"
+    if [ -n "$provider" ]; then
         endpoint="/providers/proxies/$(_node_urlencode "$provider")/$enc/healthcheck"
-        resp=$(_node_curl GET "$endpoint?$qs" -w $'\n%{http_code}') || {
-            _errorcat '代理提供者测速请求失败，请检查内核控制器'
+    fi
+    resp=$(_node_curl GET "$endpoint?$qs" -w $'\n%{http_code}') || {
+        _errorcat '节点测速请求失败，请检查内核控制器'
+        return 1
+    }
+    code=${resp##*$'\n'}
+    case $code in
+    200)
+        delay=$("$BIN_YQ" -e -p json '.delay | select(tag == "!!int" and . > 0)' <<<"${resp%$'\n'*}" 2>/dev/null) || {
+            _errorcat '节点测速响应无效'
             return 1
         }
-        code=${resp##*$'\n'}
-        case $code in
-        200)
-            delay=$("$BIN_YQ" -e -p json '.delay | select(tag == "!!int" and . >= 0)' <<<"${resp%$'\n'*}" 2>/dev/null) || {
-                _errorcat '代理提供者测速响应无效'
-                return 1
-            }
-            ;;
-        504) delay='' ;;
-        404) _errorcat '代理提供者节点或测速接口不存在（HTTP 404），请尝试按组测速'; return 1 ;;
-        *) _errorcat "代理提供者测速失败（HTTP $code），请检查内核日志"; return 1 ;;
-        esac
-    fi
+        ;;
+    504) delay='' ;;
+    404) _errorcat '节点或测速接口不存在（HTTP 404），请尝试按组测速'; return 1 ;;
+    503) _errorcat '节点测速失败（HTTP 503），请用 clashctl log 核对连接、认证和 TLS 握手错误'; return 1 ;;
+    [0-9][0-9][0-9]) _errorcat "节点测速失败（HTTP $code），请检查内核日志"; return 1 ;;
+    *) _errorcat '节点测速响应无效'; return 1 ;;
+    esac
     printf '%s\t%s\n' "$name" "$delay"
 }
 
@@ -920,7 +925,7 @@ _node_delay_member_rows() {
 
     {
         for name in "${members[@]}"; do
-            _node_delay_one "$name" "$qs" &
+            { _node_delay_one "$name" "$qs" 2>/dev/null || printf '%s\tfailed\n' "$name"; } &
             ((active += 1))
             if ((active >= concurrency)); then
                 wait

@@ -384,11 +384,25 @@ _build_runtime_config() {
           $configList | map(
             . as $configItem |
             (
-              $overrideList[] | select(.name == $configItem.name)
+              $overrideList[] | select((.name | @base64) == ($configItem.name | @base64))
             ) // $configItem
           )
         ) +
         ($mixin.proxies.append // [])
+      ) |
+      # 只修改命中的静态节点，避免订阅更新时把密码等字段固定在 Mixin 中。
+      # yq 的字符串比较和动态键允许通配符，编码后精确匹配节点名。
+      (($mixin.proxies.patch // {}) | with_entries(.key |= @base64)) as $patch |
+      with(select(($patch | length) > 0);
+        .proxies[] |= (
+          (.name | @base64) as $name |
+          with(select($patch | has($name)); . *= $patch[$name])
+        )
+      ) |
+      # 部分 Hysteria2 配置沿用 auth，Mihomo 出站读取 password。
+      with(select(strenv(CLASHCTL_KERNEL) == "mihomo");
+        .proxies[] |= with(select(.type == "hysteria2" and (has("password") | not)
+          and (.auth | tag) == "!!str" and .auth != ""); .password = .auth)
       ) |
 
       ########################################

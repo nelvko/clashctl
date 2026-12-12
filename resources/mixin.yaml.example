@@ -12,6 +12,7 @@ authentication:
 # prepend  前置插入：插入到原列表开头，适用于 rules、proxies、proxy-groups
 # append   后置追加：追加到原列表末尾，适用于 rules、proxies、proxy-groups
 # override 整体替换：按 name 匹配并替换整个项目，适用于 proxies、proxy-groups
+# patch    局部修改：按名称合并静态节点字段，在 override 之后执行，仅适用于 proxies
 # inject   节点注入：向指定 proxy-group 的 proxies 列表注入节点，仅适用于 proxy-groups
 
 # 示例：https://github.com/nelvko/clashctl/discussions/562
@@ -25,6 +26,8 @@ proxies:
   prepend:
   append:
   override:
+  # patch:
+  #   "我的节点": {sni: proxy.example}
 
 proxy-groups:
   prepend:
