@@ -88,6 +88,53 @@ cmp -s -- "$WORK_DIR/metadata.before" "$CLASH_PROFILES_META" || fail 'direct sta
 assert_runtime '.mode == "direct" and .mixed-port == 7890 and .tun.enable == false' 'default direct runtime is incomplete'
 assert_runtime '(.proxies | length) == 0 and (.proxy-groups | length) == 0' 'default direct runtime contains fake nodes'
 assert_runtime 'has("dns") | not' 'direct mode received an unsolicited DNS listener'
+[ ! -e "$CLASH_RESOURCES_DIR/dist" ] || fail 'direct startup changed the UI directory'
+
+# Mihomo 会在安装退出信号处理器前同步下载空目录的 UI。默认 TUN 需延迟到 clashctl ui。
+(
+    export CLASH_CONFIG_MIXIN="$WORK_DIR/ui-mixin.yaml" CLASH_CONFIG_RUNTIME="$WORK_DIR/ui-runtime.yaml"
+    "$TEST_YQ" '.tun.enable = true' "$REPO_DIR/resources/mixin.yaml.example" >"$CLASH_CONFIG_MIXIN"
+    ui_dir="$CLASH_RESOURCES_DIR/dist"
+    (umask 000; _merge_config)
+    assert_runtime '.external-ui == "dist"' 'the UI route was disabled'
+    [ -d "$ui_dir/.clashctl-pending" ] && [ ! -e "$ui_dir/index.html" ] || fail 'TUN did not defer the initial UI download'
+    [ "$(stat -c %a "$ui_dir")" = 755 ] && [ "$(stat -c %a "$ui_dir/.clashctl-pending")" = 700 ] ||
+        fail 'UI marker permissions depend on umask'
+    _merge_config
+    "$TEST_YQ" -i '.external-ui-url = "https://example.invalid/panel.zip"' "$CLASH_CONFIG_MIXIN"
+    mkdir "$WORK_DIR/fail-mv"
+    printf '#!/bin/sh\nexit 1\n' >"$WORK_DIR/fail-mv/mv"
+    chmod +x "$WORK_DIR/fail-mv/mv"
+    if PATH="$WORK_DIR/fail-mv:$PATH" _merge_config 2>/dev/null; then
+        fail 'failed runtime replacement was ignored'
+    fi
+    [ -d "$ui_dir/.clashctl-pending" ] || fail 'failed runtime replacement removed the previous TUN marker'
+    _merge_config
+    [ -z "$(find "$ui_dir" -mindepth 1 -print -quit)" ] || fail 'custom UI download was blocked'
+    "$TEST_YQ" '.tun.enable = true' "$REPO_DIR/resources/mixin.yaml.example" >"$CLASH_CONFIG_MIXIN"
+    if PATH="$WORK_DIR/fail-mv:$PATH" _merge_config 2>/dev/null; then
+        fail 'failed TUN publication was ignored'
+    fi
+    [ ! -e "$ui_dir/.clashctl-pending" ] || fail 'failed TUN publication left a UI marker'
+    _merge_config
+    [ -d "$ui_dir/.clashctl-pending" ] || fail 'empty UI directory was not handled'
+    "$TEST_YQ" -i '.tun.enable = false' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    rmdir "$ui_dir" || fail 'TUN marker survived a return to normal startup'
+    "$TEST_YQ" -i '.tun.enable = true | .external-ui = "custom"' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    [ ! -e "$ui_dir" ] && [ ! -e "$CLASH_RESOURCES_DIR/custom" ] || fail 'custom UI path was modified'
+    "$TEST_YQ" -i '.external-ui = "dist"' "$CLASH_CONFIG_MIXIN"
+    mkdir "$WORK_DIR/outside"
+    ln -s "$WORK_DIR/outside" "$ui_dir"
+    _merge_config
+    [ -z "$(find "$WORK_DIR/outside" -mindepth 1 -print -quit)" ] || fail 'UI preparation followed a symlink'
+    rm -- "$ui_dir"
+    mkdir "$ui_dir"
+    printf installed >"$ui_dir/index.html"
+    _merge_config
+    [ ! -e "$ui_dir/.clashctl-pending" ] && [ "$(<"$ui_dir/index.html")" = installed ] || fail 'existing UI changed'
+)
 
 # 老安装原有的 Mixin 不需要改写；严格 TUN 保留用户排除项，并放行链路本地地址。
 (

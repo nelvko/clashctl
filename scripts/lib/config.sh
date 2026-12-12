@@ -193,6 +193,37 @@ _require_base_config() {
   return 1
 }
 
+# Mihomo 在 TUN 生效后同步下载空目录的 UI，下载结束前退出不会清理策略路由。
+# 只为默认面板放一个空目录，保留 /ui/ 路由，首次 clashctl ui 仍按 index.html 判断并安装。
+_publish_runtime_config() {
+  local candidate=$1 dir="$CLASH_RESOURCES_DIR/dist" defer='' entry created=false
+  if [ "${CLASHCTL_KERNEL:-mihomo}" = mihomo ] && [ ! -L "$CLASH_RESOURCES_DIR" ] &&
+      [ ! -L "$dir" ] && [ ! -e "$dir/index.html" ]; then
+    defer=$("$BIN_YQ" '
+      .tun.enable == true and .external-ui == "dist" and (.external-ui-name // "") == "" and
+      .external-ui-url == "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"
+    ' "$candidate") || return 1
+  fi
+  if [ "$defer" = true ]; then
+    mkdir -p -m 0755 -- "$dir" || return 1
+    entry=$(find "$dir" -mindepth 1 -print -quit) || return 1
+    if [ -z "$entry" ] && mkdir -m 0700 -- "$dir/.clashctl-pending"; then
+      created=true
+    elif [ -z "$entry" ] && [ ! -d "$dir/.clashctl-pending" ] && [ ! -f "$dir/index.html" ]; then
+      return 1
+    fi
+  fi
+
+  if ! command mv -fT -- "$candidate" "$CLASH_CONFIG_RUNTIME"; then
+    [ "$created" = false ] || rmdir -- "$dir/.clashctl-pending" 2>/dev/null || true
+    return 1
+  fi
+  # 仅在新配置已发布后解除旧占位。自定义来源或非 TUN 启动仍由内核下载。
+  if [ "$defer" = false ] && [ -d "$dir/.clashctl-pending" ]; then
+    rmdir -- "$dir/.clashctl-pending" 2>/dev/null || true
+  fi
+}
+
 _merge_config() {
   _require_base_config || return 1
   local candidate rc=0
@@ -213,7 +244,7 @@ _merge_config() {
     _errorcat '验证失败：请检查 Mixin 配置'
     return 1
   fi
-  if ! command mv -f -- "$candidate" "$CLASH_CONFIG_RUNTIME"; then
+  if ! _publish_runtime_config "$candidate"; then
     command rm -f -- "$candidate"
     return 1
   fi

@@ -49,6 +49,7 @@ cat >"$WORK_DIR/probe.sh" <<'PROBE'
 clashctl ui || exit 1
 clashctl ui || exit 1
 [ -f "$CLASH_RESOURCES_DIR/dist/index.html" ] || exit 1
+[ ! -e "$CLASH_RESOURCES_DIR/dist/.clashctl-pending" ] || exit 1
 [ "$(grep -c '^ui$' "$COMPONENT_DOWNLOADS")" = 1 ] || exit 1
 _start_convert || exit 1
 _start_convert || exit 1
@@ -65,6 +66,7 @@ PROBE
 for shell in bash zsh; do
     home_dir="$WORK_DIR/$shell"
     mkdir -p "$home_dir/bin" "$home_dir/resources" "$home_dir/data"
+    [ "$shell" != bash ] || mkdir -p "$home_dir/resources/dist/.clashctl-pending"
     # Zsh 转发到 Bash 时会重新加载脚本，模拟函数也必须随之加载。
     cp -a "$REPO_DIR/scripts" "$home_dir/scripts"
     printf '1\n' >"$home_dir/.clashctl-format"
