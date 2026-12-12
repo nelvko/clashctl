@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 
-# shellcheck disable=SC1091  # 独立 source（测试）时补载依赖；经 clashctl.sh 加载时已存在。
-declare -F _clashctl_run_in_bash >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/../lib/shell.sh"
-
 # ── 术语约定 ──────────────────────────────────────────────────
 #   name    订阅名称：用户可见/输入的唯一键，允许中文/emoji/空格
 #   path    该订阅在磁盘上的配置文件路径（权威来源，文件名已安全化）

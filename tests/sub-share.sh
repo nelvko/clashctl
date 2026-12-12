@@ -7,6 +7,7 @@ export CLASHCTL_HOME="$WORK_DIR/home" CLASHCTL_KERNEL=mihomo CLASHCTL_COLOR=neve
 . "$REPO_DIR/scripts/lib/config.sh"
 . "$REPO_DIR/scripts/lib/convert.sh"
 . "$REPO_DIR/scripts/lib/share.sh"
+. "$REPO_DIR/scripts/lib/shell.sh"
 . "$REPO_DIR/scripts/cmd/sub.sh"
 BIN_YQ=${TEST_YQ:-yq}
 mkdir -p "$CLASH_PROFILES_DIR" "$CLASH_RESOURCES_DIR"

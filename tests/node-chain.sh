@@ -5,6 +5,7 @@ set -euo pipefail
 export CLASHCTL_HOME="$WORK_DIR/home" CLASHCTL_KERNEL=mihomo CLASHCTL_COLOR=never
 . "$REPO_DIR/scripts/lib/common.sh"
 . "$REPO_DIR/scripts/lib/config.sh"
+. "$REPO_DIR/scripts/lib/shell.sh"
 . "$REPO_DIR/scripts/cmd/sub.sh"
 . "$REPO_DIR/scripts/cmd/node.sh"
 . "$REPO_DIR/scripts/cmd/node-chain.sh"

@@ -457,6 +457,7 @@ test_sysv_background_child_cannot_release_parent_lock() {
 
 test_update_holds_lifecycle_lock_for_dispatch() {
     local dispatch_file="$WORK_DIR/update-dispatched"
+    . "$REPO_DIR/scripts/lib/shell.sh"
     . "$REPO_DIR/scripts/cmd/update.sh"
     _ui_error() { :; }
     local CLASHCTL_HOME="$WORK_DIR/update-home"
