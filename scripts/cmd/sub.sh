@@ -358,8 +358,13 @@ _sub_path_taken() {
 
 # 由名称派生安全的磁盘文件路径（非 [A-Za-z0-9._-] → _，冲突追加 -2/-3…）
 _sub_filename() {
-    local name=$1 safe path reserved n=1
+    local name=$1 safe path reserved chain_path n=1
     reserved=$(_sub_other_paths "$name") || return 1
+    # 删除订阅后仍可能留有两跳设置，新建的同名订阅不能继承这条链路。
+    if [ -s "${CLASH_CONFIG_MIXIN:-}" ]; then
+        chain_path=$("$BIN_YQ" '.proxies.chain.profile // ""' "$CLASH_CONFIG_MIXIN") || return 1
+        reserved+=$'\n'"$chain_path"
+    fi
     safe=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')
     [ -z "$safe" ] && safe=sub
     path="${CLASH_PROFILES_DIR}/${safe}.yaml"

@@ -261,6 +261,11 @@ _ui_route() {
   printf '/ui/%s/' "${name//%2F//}"
 }
 
+_config_matches_snapshot() {
+  [ -z "$1" ] || { [ ! -L "$2" ] && cmp -s -- "$1" "$2"; } ||
+    { _errorcat "配置已被其他操作修改，未覆盖 $2"; return 1; }
+}
+
 # Mihomo 在 TUN 生效后同步下载空目录的 UI，下载结束前退出不会清理策略路由。
 # 仅占用空目录，下载延迟到 clashctl ui。保留原 URL 和内核的 UI 路由。
 _publish_runtime_config() (
@@ -294,7 +299,10 @@ _publish_runtime_config() (
     fi
   fi
 
-  if ! command mv -fT -- "$candidate" "$CLASH_CONFIG_RUNTIME"; then
+  # 获取面板锁后再核对一次，防止等待期间有其他操作发布了新配置。
+  if ! _config_matches_snapshot "${2:-}" "${CLASH_CONFIG_MIXIN:-}" ||
+      ! _config_matches_snapshot "${3:-}" "$CLASH_CONFIG_RUNTIME" ||
+      ! command mv -fT -- "$candidate" "$CLASH_CONFIG_RUNTIME"; then
     [ "$created" = false ] || rmdir -- "$dir/.clashctl-pending" 2>/dev/null || true
     return 1
   fi
@@ -309,12 +317,10 @@ _publish_mixin_change() {
   local stage=$1
   # 运行配置发布可能等待面板锁。留一份独立快照以识别等待期间的编辑。
   cp -p -- "$stage/mixin" "$stage/expected" || return 1
-  if [ -L "$CLASH_CONFIG_MIXIN" ] || ! cmp -s -- "$stage/before" "$CLASH_CONFIG_MIXIN"; then
-    _errorcat 'Mixin 已被其他操作修改，请检查配置后重试'
-    return 1
-  fi
+  _config_matches_snapshot "$stage/before" "$CLASH_CONFIG_MIXIN" &&
+    _config_matches_snapshot "${2:-}" "$CLASH_CONFIG_RUNTIME" || return 1
   command mv -fT -- "$stage/mixin" "$CLASH_CONFIG_MIXIN" || return 1
-  if ! _publish_runtime_config "$stage/runtime"; then
+  if ! _publish_runtime_config "$stage/runtime" "$stage/expected" "${2:-}"; then
     if [ -L "$CLASH_CONFIG_MIXIN" ] || ! cmp -s -- "$stage/expected" "$CLASH_CONFIG_MIXIN" ||
         ! command mv -fT -- "$stage/before" "$CLASH_CONFIG_MIXIN"; then
       _errorcat "无法恢复原 Mixin，备份保留在 $stage/before"
@@ -361,8 +367,10 @@ _prepare_runtime_config() {
 }
 
 _build_runtime_config() {
+  local profiles=${CLASH_PROFILES_META:-}
+  [ -f "$profiles" ] || profiles=/dev/null
   # shellcheck disable=SC2016
-  CLASHCTL_KERNEL=${CLASHCTL_KERNEL:-mihomo} "$BIN_YQ" eval-all '
+  PROFILE_STORE=$profiles CLASHCTL_KERNEL=${CLASHCTL_KERNEL:-mihomo} "$BIN_YQ" eval-all '
       ########################################
       #              Load Files              #
       ########################################
@@ -414,7 +422,7 @@ _build_runtime_config() {
           $configList | map(
             . as $configItem |
             (
-              $overrideList[] | select((.name | @base64) == ($configItem.name | @base64))
+              $overrideList[] | select((.name | tostring | @base64) == ($configItem.name | tostring | @base64))
             ) // $configItem
           )
         ) +
@@ -425,7 +433,7 @@ _build_runtime_config() {
       (($mixin.proxies.patch // {}) | with_entries(.key |= @base64)) as $patch |
       with(select(($patch | length) > 0);
         .proxies[] |= (
-          (.name | @base64) as $name |
+          (.name | tostring | @base64) as $name |
           with(select($patch | has($name)); . *= $patch[$name])
         )
       ) |
@@ -433,6 +441,27 @@ _build_runtime_config() {
       with(select(strenv(CLASHCTL_KERNEL) == "mihomo");
         .proxies[] |= with(select(.type == "hysteria2" and (has("password") | not)
           and (.auth | tag) == "!!str" and .auth != ""); .password = .auth)
+      ) |
+
+      # 仅为当前订阅中的两个静态节点设置两跳，丢失任一端时拒绝降级为直连出口。
+      with(select($mixin.proxies.chain != null and strenv(CLASHCTL_KERNEL) == "mihomo");
+        $mixin.proxies.chain as $chain |
+        (load(strenv(PROFILE_STORE)) // {}) as $store |
+        (($store.use // "") | tostring | @base64) as $current |
+        [$store.profiles[] | select((.name | tostring | @base64) == $current)] as $selected |
+        ($selected[0].path // "") as $profile |
+        with(select(($current != "" and (($selected | length) != 1 or $profile == "")) or
+                    ($chain.profile != "" and ($store | has("use") | not)));
+          error("无法确认两跳代理所属订阅，请检查订阅记录或执行 clashctl node chain --off")) |
+        with(select(($chain.profile | @base64) == ($profile | @base64));
+          ($chain.entry | @base64) as $entry |
+          ($chain.exit | @base64) as $exit |
+          [.proxies[] | select(.name != "GLOBAL" and .server != null and (.dialer-proxy // "") == "") | .name | tostring | @base64] as $nodes |
+          with(select($entry == $exit or ($nodes | map(select(. == $entry)) | length) != 1 or
+                     ($nodes | map(select(. == $exit)) | length) != 1);
+            error("两跳代理需要两个不同且未设置 dialer-proxy 的静态节点，请检查订阅或执行 clashctl node chain --off")) |
+          .proxies[] |= with(select((.name | tostring | @base64) == $exit); .dialer-proxy = $chain.entry)
+        )
       ) |
 
       ########################################

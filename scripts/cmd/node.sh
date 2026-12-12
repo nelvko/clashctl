@@ -24,6 +24,13 @@ clashnode() {
         return
     fi
 
+    # 停机时仍允许撤销失效的两跳配置。
+    if [ "${1:-}" = chain ]; then
+        shift
+        _node_chain "$@"
+        return
+    fi
+
     service_is_active >&/dev/null || {
         _failcat "$CLASHCTL_KERNEL 未运行，请先执行 clashctl on"
         return 1
@@ -588,10 +595,21 @@ _node_pick_proxy() {
         seen["$name"]=1
         names+=("$name")
         types+=("$type")
-    done < <(_node_proxies; _node_provider_proxies)
+    done < <(
+        if [ "${2:-}" = chain ]; then
+            _node_chain_rows "${3:-}"
+        else
+            _node_proxies
+            _node_provider_proxies
+        fi
+    )
 
     [ ${#names[@]} -eq 0 ] && {
-        _errorcat "未获取到可测速的节点"
+        if [ "${2:-}" = chain ]; then
+            _errorcat '没有可选的静态节点，请检查订阅或先撤销已有链路'
+        else
+            _errorcat "未获取到可测速的节点"
+        fi
         return 1
     }
 
@@ -1164,6 +1182,7 @@ Usage:
 
 Commands:
   use                     交互/直接切换节点（默认命令）
+  chain [入口 出口]       配置两跳代理，--off 撤销，--show 查看
   list, ls [组]           不带参数列出策略组；带组名列出该组成员
   delay                   延迟测速
 
