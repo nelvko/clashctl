@@ -87,6 +87,7 @@ clashon >"$WORK_DIR/result" 2>&1 || { cat "$WORK_DIR/result" >&2; fail 'fresh di
 cmp -s -- "$WORK_DIR/metadata.before" "$CLASH_PROFILES_META" || fail 'direct startup selected a fake subscription'
 assert_runtime '.mode == "direct" and .mixed-port == 7890 and .tun.enable == false' 'default direct runtime is incomplete'
 assert_runtime '(.proxies | length) == 0 and (.proxy-groups | length) == 0' 'default direct runtime contains fake nodes'
+assert_runtime 'has("dns") | not' 'direct mode received an unsolicited DNS listener'
 
 # 老安装原有的 Mixin 不需要改写；严格 TUN 保留用户排除项，并放行链路本地地址。
 (
@@ -95,6 +96,7 @@ assert_runtime '(.proxies | length) == 0 and (.proxy-groups | length) == 0' 'def
     cp -- "$REPO_DIR/resources/mixin.yaml.example" "$CLASH_CONFIG_MIXIN"
     "$TEST_YQ" -i '.tun.enable = true' "$CLASH_CONFIG_MIXIN"
     _merge_config
+    assert_runtime '.dns.enable == true and .dns.listen == "127.0.0.1:1053"' 'fallback DNS is not local to this host'
     assert_runtime '.tun.strict-route == true and (.tun.route-exclude-address | join(",")) == "fe80::/10"' 'strict TUN lost DHCPv6'
     "$TEST_YQ" -i '.tun.route-exclude-address = ["10.0.0.0/8"]' "$CLASH_CONFIG_MIXIN"
     _merge_config
@@ -105,6 +107,23 @@ assert_runtime '(.proxies | length) == 0 and (.proxy-groups | length) == 0' 'def
     "$TEST_YQ" -i '.tun.strict-route = false | del(.tun.route-exclude-address)' "$CLASH_CONFIG_MIXIN"
     _merge_config
     assert_runtime '(.tun | has("route-exclude-address") | not)' 'non-strict TUN received a route exclusion'
+
+    # 共享代理端口不等于共享 DNS，用户显式设置的 DNS 则原样保留。
+    "$TEST_YQ" -i '.allow-lan = true | .dns = {}' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    assert_runtime '.dns.listen == "127.0.0.1:1053"' 'allow-lan unexpectedly exposed fallback DNS'
+    "$TEST_YQ" -i '.dns = {"enable": true, "listen": "192.0.2.1:5353"}' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    assert_runtime '.dns.listen == "192.0.2.1:5353" and (.dns | length) == 2' 'custom DNS settings changed'
+    "$TEST_YQ" -i '.dns = {"enable": false}' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    assert_runtime '.dns.enable == false and (.dns | has("listen") | not)' 'explicitly disabled DNS was overridden'
+
+    CLASH_CONFIG_BASE="$WORK_DIR/with-dns.yaml"
+    "$TEST_YQ" -i 'del(.dns)' "$CLASH_CONFIG_MIXIN"
+    printf 'proxies: [{name: example}]\ndns: {enable: true, listen: "[::1]:5353"}\n' >"$CLASH_CONFIG_BASE"
+    _merge_config
+    assert_runtime '.dns.listen == "[::1]:5353" and (.dns | length) == 2' 'subscription DNS settings changed'
 )
 
 # 独立端口为 0 表示关闭；仅回退该协议。缺少可用端口时保留当前终端代理。

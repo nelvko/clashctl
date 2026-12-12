@@ -244,11 +244,11 @@ _build_runtime_config() {
                   ((.tun.route-exclude-address // []) | any_c(. == "fe80::/10") | not));
         .tun.route-exclude-address += ["fe80::/10"]
       ) |
-      # DNS 默认不接管，仅在 Tun 开启且无任何 dns 配置时补
-      # 最小骨架，避免 dns-hijack 劫持的查询收到 SERVFAIL。
+      # 仅在 Tun 开启且缺少 DNS 配置时补齐，避免劫持的查询收到 SERVFAIL。
+      # allow-lan 不限制 DNS 监听，默认只在回环地址提供解析。
       (select($tunOn and ((.dns // {}) | keys | length) == 0) | .dns = {
         "enable": true,
-        "listen": "0.0.0.0:1053",
+        "listen": "127.0.0.1:1053",
         "enhanced-mode": "fake-ip",
         "nameserver": ["114.114.114.114", "8.8.8.8"]
       }) // . |
