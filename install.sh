@@ -165,19 +165,28 @@ _install_refresh_current() (
 
 # 旧入口在事务开始前交出执行权；此时只需清理临时源码，不持有服务或数据状态。
 _install_handoff_source() {
-    local source=$1 branch=$2
-    shift 2
-    [ -f "$source/install.sh" ] && [ ! -L "$source/install.sh" ] &&
-        bash -n "$source/install.sh" || return 1
-    CLASHCTL_INSTALL_RUNNING= CLASHCTL_INSTALL_PREPARED_SOURCE="$source" CLASHCTL_INSTALL_PREPARED_BRANCH="$branch" \
-        bash "$source/install.sh" "$@"
+    local next_branch=$1
+    mkdir -p -- "$(dirname -- "$install_home")" || return 1
+    [ -z "$stage" ] || rm -rf -- "$stage" || return 1
+    # 由 _install_main 的退出处理统一清理 stage，沿用用户传入的原始参数。
+    stage=$(mktemp -d "${install_home}.download.XXXXXX") || return 1
+    _install_prepare_source "$stage" "$next_branch" "$proxy" false '' || return 1
+    [ -f "$stage/install.sh" ] && [ ! -L "$stage/install.sh" ] &&
+        bash -n "$stage/install.sh" || return 1
+    CLASHCTL_INSTALL_RUNNING= CLASHCTL_INSTALL_PREPARED_SOURCE="$stage" CLASHCTL_INSTALL_PREPARED_BRANCH="$next_branch" \
+        bash "$stage/install.sh" "${original_args[@]}"
 }
 
 # 读取已有选项不改变原请求的环境，交接时保留 unset、空值与显式参数的区别。
-_install_saved_options() (
-    . "$1/.env" || return 1
-    printf '%s\0' "${CLASHCTL_KERNEL:-mihomo}" "${CLASHCTL_UPDATE_BRANCH:-master}" "${GH_PROXY:-}"
-)
+_install_saved_options() {
+    local value
+    saved_options=()
+    while IFS= read -r -d '' value; do saved_options+=("$value"); done < <(
+        . "$1/.env" || exit 1
+        printf '%s\0' "${CLASHCTL_KERNEL:-mihomo}" "${CLASHCTL_UPDATE_BRANCH:-master}" "${GH_PROXY:-}"
+    )
+    [ "${#saved_options[@]}" -eq 3 ]
+}
 
 _install_copy_local_source() (
     set -o pipefail
@@ -251,11 +260,7 @@ _install_prepare_source() {
             clone "${clone_options[@]}" -- "$url" "$destination" || return 1
     else
         method=archive
-        if declare -F _source_archive >/dev/null; then
-            _source_archive "$destination" "$branch" "$proxy" || return 1
-        else
-            _install_bootstrap_archive "$destination" "$branch" "$proxy" || return 1
-        fi
+        _install_bootstrap_archive "$destination" "$branch" "$proxy" || return 1
         [ ! -e "$destination/.git" ] && [ ! -L "$destination/.git" ] || return 1
     fi
     if declare -F _source_validate >/dev/null; then
@@ -1018,7 +1023,7 @@ _install_main() {
     local service_previous_active=false service_previous_enabled=false service_previous_privileged=false
     local -a legacy_nohup_command=() original_args=("$@") saved_options=()
     local prepared_source=${CLASHCTL_INSTALL_PREPARED_SOURCE:-}
-    local bootstrap_branch=${CLASHCTL_INSTALL_PREPARED_BRANCH:-} option_value
+    local bootstrap_branch=${CLASHCTL_INSTALL_PREPARED_BRANCH:-}
     unset CLASHCTL_INSTALL_PREPARED_SOURCE CLASHCTL_INSTALL_PREPARED_BRANCH
     trap _install_main_cleanup EXIT
     # 在函数栈展开前退出，确保 EXIT 恢复仍能读取局部事务状态。
@@ -1029,11 +1034,14 @@ _install_main() {
     while [ "$#" -gt 0 ]; do
         arg=$1
         shift
+        # 只把空值规则相同的 --opt=value 与 --opt value 合并处理。
         case $arg in
-        --branch=*)
-            branch=${arg#*=}
-            [ -n "$branch" ] && [[ "$branch" != -* ]] || { printf '%s\n' '--branch 需要一个分支名称' >&2; exit 1; }
+        --branch=* | --sub=* | --home=* | --gh-proxy=*)
+            set -- "${arg#*=}" "$@"
+            arg=${arg%%=*}
             ;;
+        esac
+        case $arg in
         --branch)
             [ "$#" -gt 0 ] && [ -n "$1" ] && [[ "$1" != -* ]] || { printf '%s\n' '--branch 需要一个分支名称' >&2; exit 1; }
             branch=$1
@@ -1048,10 +1056,6 @@ _install_main() {
             kernel=$1
             shift
             ;;
-        --sub=*)
-            subscription=${arg#*=}
-            [ -n "$subscription" ] || { printf '%s\n' '--sub 需要一个订阅链接' >&2; exit 1; }
-            ;;
         --sub)
             [ "$#" -gt 0 ] && [ -n "$1" ] || { printf '%s\n' '--sub 需要一个订阅链接' >&2; exit 1; }
             subscription=$1
@@ -1065,18 +1069,12 @@ _install_main() {
             shift
             ;;
         --verbose) _INSTALL_VERBOSE=1 ;;
-        --home=*)
-            install_home=${arg#--home=}
-            home_source=--home
-            [ -n "$install_home" ] || { printf '%s\n' '--home 需要一个绝对路径' >&2; exit 1; }
-            ;;
         --home)
             [ "$#" -gt 0 ] && [ -n "$1" ] || { printf '%s\n' '--home 需要一个绝对路径' >&2; exit 1; }
             install_home=$1
             home_source=--home
             shift
             ;;
-        --gh-proxy=*) proxy=${arg#--gh-proxy=}; proxy_set=x ;;
         --gh-proxy)
             [ "$#" -gt 0 ] || { printf '%s\n' '--gh-proxy 需要一个值' >&2; exit 1; }
             proxy=$1
@@ -1177,11 +1175,7 @@ HELP
         if [ -d "$stage/.git" ]; then method=git; else method=archive; fi
     elif ! declare -F _install_method >/dev/null; then
         # 单文件入口取得源码即交接，不解释目标版本的内部模块。
-        bootstrap_branch=${branch:-master}
-        mkdir -p -- "$(dirname -- "$install_home")" || exit 1
-        stage=$(mktemp -d "${install_home}.download.XXXXXX") || exit 1
-        _install_prepare_source "$stage" "$bootstrap_branch" "$proxy" false '' || exit 1
-        _install_handoff_source "$stage" "$bootstrap_branch" "${original_args[@]}"
+        _install_handoff_source "${branch:-master}"
         exit
     fi
     if [ -e "$install_home" ] || [ -L "$install_home" ]; then
@@ -1196,9 +1190,7 @@ HELP
         if [ "$existing_kind" = current ]; then
             method=$(_install_method "$install_home") || exit 1
             if [ -f "$install_home/.env" ]; then
-                saved_options=()
-                while IFS= read -r -d '' option_value; do saved_options+=("$option_value"); done < <(_install_saved_options "$install_home")
-                [ "${#saved_options[@]}" -eq 3 ] || exit 1
+                _install_saved_options "$install_home" || exit 1
                 if [ -n "$kernel" ] && [ "$kernel" != "${saved_options[0]}" ]; then
                     printf '已有安装不支持切换内核（%s → %s），请使用原内核重试\n' "${saved_options[0]}" "$kernel" >&2
                     exit 1
@@ -1216,10 +1208,7 @@ HELP
                 [ -f "$script_dir/scripts/install-migration.sh" ]; then offline_resume=true; fi
             if [ "$local_source" = false ] && [ "$offline_resume" = false ] &&
                 { [ -z "$prepared_source" ] || [ "$bootstrap_branch" != "$branch" ]; }; then
-                [ -z "$stage" ] || rm -rf -- "$stage"
-                stage=$(mktemp -d "${install_home}.download.XXXXXX") || exit 1
-                _install_prepare_source "$stage" "$branch" "$proxy" false '' || exit 1
-                _install_handoff_source "$stage" "$branch" "${original_args[@]}"
+                _install_handoff_source "$branch"
                 exit
             fi
             _install_lock "$script_dir" || exit 1
@@ -1280,9 +1269,7 @@ HELP
         if [ "$existing_kind" = legacy-v2 ]; then
             [ ! -L "$legacy_home/.env" ] &&
                 [ "$(stat -c %u -- "$legacy_home/.env")" = "$(id -u)" ] || exit 1
-            saved_options=()
-            while IFS= read -r -d '' option_value; do saved_options+=("$option_value"); done < <(_install_saved_options "$legacy_home")
-            [ "${#saved_options[@]}" -eq 3 ] || exit 1
+            _install_saved_options "$legacy_home" || exit 1
             legacy_kernel=${saved_options[0]}
             case $legacy_kernel in mihomo | clash) ;; *) exit 1 ;; esac
             kernel=${requested_kernel:-$legacy_kernel}
@@ -1321,11 +1308,7 @@ HELP
         branch=${branch:-master}
         if [ "$local_source" = false ] &&
             { [ -z "$prepared_source" ] || [ "$bootstrap_branch" != "$branch" ]; }; then
-            mkdir -p -- "$(dirname -- "$install_home")" || exit 1
-            [ -z "$stage" ] || rm -rf -- "$stage"
-            stage=$(mktemp -d "${install_home}.download.XXXXXX") || exit 1
-            _install_prepare_source "$stage" "$branch" "$proxy" false '' || exit 1
-            _install_handoff_source "$stage" "$branch" "${original_args[@]}"
+            _install_handoff_source "$branch"
             exit
         fi
         if [ -n "$legacy_home" ]; then

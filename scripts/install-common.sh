@@ -163,14 +163,20 @@ _source_archive() (
     tar -xzf "$archive" --strip-components=1 --no-same-owner --no-same-permissions -C "$destination"
 )
 
-_source_validate() {
-    local directory=$1 file relative
-    for file in install.sh scripts/cmd/update.sh; do
+_source_require_files() {
+    local directory=$1 file
+    shift
+    for file in "$@"; do
         if [ ! -f "$directory/$file" ] || [ -L "$directory/$file" ]; then
             printf '源码不兼容：缺少必需文件 %s\n' "$file" >&2
             return 1
         fi
     done
+}
+
+_source_validate() {
+    local directory=$1 file relative
+    _source_require_files "$directory" install.sh scripts/cmd/update.sh || return 1
     while IFS= read -r -d '' file; do
         relative=${file#"$directory/"}
         if ! _source_path_allowed "$relative" || [ -L "$file" ] || { [ ! -d "$file" ] && [ ! -f "$file" ]; }; then
@@ -183,14 +189,11 @@ _source_validate() {
 
 # 仅由目标版本自己的入口检查其内部布局，不把私有文件名变成升级协议。
 _install_validate_source() {
-    local directory=$1 file
+    local directory=$1
     _source_validate "$directory" || return 1
-    for file in .env.example uninstall.sh scripts/preflight.sh scripts/install-common.sh scripts/install-migration.sh scripts/lib/operation-lock.sh scripts/cmd/clashctl.sh; do
-        if [ ! -f "$directory/$file" ] || [ -L "$directory/$file" ]; then
-            printf '源码不兼容：缺少必需文件 %s\n' "$file" >&2
-            return 1
-        fi
-    done
+    _source_require_files "$directory" .env.example uninstall.sh scripts/preflight.sh \
+        scripts/install-common.sh scripts/install-migration.sh scripts/lib/operation-lock.sh \
+        scripts/cmd/clashctl.sh || return 1
     grep -q '^_directory_lock_acquire()' "$directory/scripts/lib/operation-lock.sh" || {
         printf '源码不兼容：操作锁实现过旧，请选择更新的安装源码或分支\n' >&2
         return 1
