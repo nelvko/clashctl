@@ -150,6 +150,16 @@ done
     cp "$CLASH_CONFIG_MIXIN" "$WORK_DIR/saved-mixin"
     if _tun_prepare_start >"$WORK_DIR/output" 2>&1; then fail 'publication failure was ignored'; fi
     cmp -s "$CLASH_CONFIG_MIXIN" "$WORK_DIR/saved-mixin" || fail 'failed runtime publication changed Mixin'
+    _publish_runtime_config() {
+        printf 'secret: changed-by-another-editor\n' >>"$CLASH_CONFIG_MIXIN"
+        return 1
+    }
+    if _tun_prepare_start >"$WORK_DIR/output" 2>&1; then fail 'concurrent edit was ignored'; fi
+    grep -q changed-by-another-editor "$CLASH_CONFIG_MIXIN" || fail 'rollback lost a concurrent edit'
+    backup=$(find "$CLASHCTL_HOME/data" -name before -print -quit)
+    [ -n "$backup" ] && cmp -s "$backup" "$WORK_DIR/saved-mixin" || fail 'missing rollback backup'
+    grep -Fq "$backup" "$WORK_DIR/output" || fail 'rollback omitted backup location'
+    cmp -s "$CLASH_CONFIG_RUNTIME" "$WORK_DIR/saved" || fail 'failed change published a new runtime'
 )
 rm -f "$CLASHCTL_HOME/running" "$CLASHCTL_HOME/owned"
 service_start() { printf 'start\n' >>"$CLASHCTL_HOME/calls"; return 1; }

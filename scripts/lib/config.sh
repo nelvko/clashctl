@@ -307,16 +307,19 @@ _publish_runtime_config() (
 # 提交前复核源文件。调用方只在这段短操作中忽略中断信号。
 _publish_mixin_change() {
   local stage=$1
+  # 运行配置发布可能等待面板锁。留一份独立快照以识别等待期间的编辑。
+  cp -p -- "$stage/mixin" "$stage/expected" || return 1
   if [ -L "$CLASH_CONFIG_MIXIN" ] || ! cmp -s -- "$stage/before" "$CLASH_CONFIG_MIXIN"; then
     _errorcat 'Mixin 已被其他操作修改，请检查配置后重试'
     return 1
   fi
   command mv -fT -- "$stage/mixin" "$CLASH_CONFIG_MIXIN" || return 1
   if ! _publish_runtime_config "$stage/runtime"; then
-    command mv -fT -- "$stage/before" "$CLASH_CONFIG_MIXIN" || {
+    if [ -L "$CLASH_CONFIG_MIXIN" ] || ! cmp -s -- "$stage/expected" "$CLASH_CONFIG_MIXIN" ||
+        ! command mv -fT -- "$stage/before" "$CLASH_CONFIG_MIXIN"; then
       _errorcat "无法恢复原 Mixin，备份保留在 $stage/before"
       return 2
-    }
+    fi
     return 1
   fi
 }
