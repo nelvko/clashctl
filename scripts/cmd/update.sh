@@ -39,9 +39,7 @@ _update_scripts() (
         operation_lock_release || true
         exit "$rc"
     ' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
+    _lock_exit_signals
     operation_lock_acquire || return 1
     [ -f "$CLASHCTL_HOME/.env" ] || { _ui_error '未找到安装配置'; return 1; }
     # 从本次源码加载共用函数，不依赖安装入口。

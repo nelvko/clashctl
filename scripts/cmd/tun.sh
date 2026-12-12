@@ -50,17 +50,11 @@ tunoff() {
 # 使用临时 Mixin 校验，避免在 SSH 保护或配置校验失败前停掉原服务。
 _tun_prepare_start() (
     local stage
-    umask 077
     [ -f "$CLASH_CONFIG_MIXIN" ] && [ ! -L "$CLASH_CONFIG_MIXIN" ] || {
         _errorcat '请检查 Mixin 文件，不能写入符号链接'
         return 1
     }
-    stage=$(mktemp -d "${CLASH_CONFIG_MIXIN}.XXXXXX") || return 1
-    trap 'command rm -rf -- "$stage"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
-    cp -p -- "$CLASH_CONFIG_MIXIN" "$stage/before" || return 1
+    _stage_mixin || return 1
     "$BIN_YQ" '.tun.enable = true' "$stage/before" >"$stage/mixin" || return 1
     CLASH_CONFIG_MIXIN=$stage/mixin _prepare_runtime_config "$stage/runtime" || return 1
     service_stop &>/dev/null || return 1

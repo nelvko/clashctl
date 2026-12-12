@@ -4,6 +4,12 @@
 # and translate HUP/INT/TERM into exits. SIGKILL/power loss deliberately leave a
 # lock for manual inspection: deleting a supposedly stale lock races new owners.
 
+_lock_exit_signals() {
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+}
+
 _operation_lock_emit_error() {
     if declare -F _ui_error >/dev/null 2>&1; then
         _ui_error "$1"

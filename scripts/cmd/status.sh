@@ -37,7 +37,7 @@ clashstatus() {
         ;;
     esac
     terminal_label='未启用'
-    if [ -n "${http_proxy:-}${HTTP_PROXY:-}${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]; then
+    if _terminal_proxy_set; then
         terminal_label='已启用'
     fi
     kernel_label=${CLASHCTL_KERNEL:-mihomo}

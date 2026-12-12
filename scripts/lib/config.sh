@@ -296,6 +296,15 @@ _publish_runtime_config() (
   fi
 )
 
+# 在调用方的子 Shell 中设置私有目录与退出清理。调用方声明 local stage。
+_stage_mixin() {
+  umask 077
+  stage=$(mktemp -d "${CLASH_CONFIG_MIXIN}.XXXXXX") || return 1
+  trap 'command rm -rf -- "$stage"' EXIT
+  _lock_exit_signals
+  cp -p -- "$CLASH_CONFIG_MIXIN" "$stage/before"
+}
+
 # 提交前复核源文件。调用方只在这段短操作中忽略中断信号。
 _publish_mixin_change() {
   local stage=$1

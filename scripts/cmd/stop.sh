@@ -14,7 +14,7 @@ clashstop() {
     fi
     service_stop_checked || return 1
     _ui_ok_out "$CLASHCTL_KERNEL 已停止"
-    if [ -n "${http_proxy:-}${https_proxy:-}${all_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}" ]; then
+    if _terminal_proxy_set; then
         _ui_warn '当前终端仍设置了代理，如不再使用请执行 clashctl off'
     fi
     return 0

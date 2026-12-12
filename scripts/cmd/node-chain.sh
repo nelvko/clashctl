@@ -76,15 +76,9 @@ _node_chain_reload() {
 
 _node_chain_apply() (
     local entry=$1 exit_node=$2 profile=$3 stage active=false rc=0 current present previous=''
-    umask 077
     [ -f "$CLASH_CONFIG_MIXIN" ] && [ ! -L "$CLASH_CONFIG_MIXIN" ] &&
         [ ! -L "$CLASH_CONFIG_RUNTIME" ] || { _errorcat '请检查 Mixin 和运行配置文件'; return 1; }
-    stage=$(mktemp -d "${CLASH_CONFIG_MIXIN}.XXXXXX") || return 1
-    trap 'command rm -rf -- "$stage"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
-    cp -p -- "$CLASH_CONFIG_MIXIN" "$stage/before" || return 1
+    _stage_mixin || return 1
     if service_is_active &>/dev/null; then
         active=true
         previous=$stage/restore/runtime

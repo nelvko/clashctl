@@ -112,6 +112,10 @@ _urlencode() {
     printf '%s' "$encoded"
 }
 
+_terminal_proxy_set() {
+    [ -n "${http_proxy:-}${https_proxy:-}${all_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}" ]
+}
+
 _valid_port() {
     [[ $1 =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535))
 }
@@ -615,9 +619,7 @@ _ci_provision() (
     fi
     export CLASHCTL_SRC="$CLASHCTL_HOME"
     trap 'rc=$?; trap - EXIT; trap "" INT TERM HUP; operation_lock_release || true; exit "$rc"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
+    _lock_exit_signals
     operation_lock_acquire || return 1
     . "$CLASHCTL_SRC/scripts/preflight.sh" || return 1
     if [ "$1" = ui ]; then

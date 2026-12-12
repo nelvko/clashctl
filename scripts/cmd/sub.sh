@@ -130,9 +130,7 @@ _with_profiles_lock() (
     local lock_dir="${CLASH_PROFILES_LOCK}.d" lock_pid='' lock_token='' rc=0
     # 先设置清理：取锁过程收到信号时，由共享实现先完成所有者记录再退出。
     trap 'trap "" HUP INT TERM; _directory_lock_release "$lock_dir" "${lock_pid:-${_DIRECTORY_LOCK_PID:-}}" "${lock_token:-${_DIRECTORY_LOCK_TOKEN:-}}"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
+    _lock_exit_signals
     _directory_lock_acquire "$lock_dir" 60 || rc=$?
     if [ "$rc" -ne 0 ]; then
         if [ "$rc" -eq 1 ]; then
