@@ -74,8 +74,6 @@ service_is_active() { touch "$CLASHCTL_HOME/service-queried"; }
 STUB
     # 模拟失效时应明确失败，不能借用宿主机上已运行的 systemd 服务。
     printf 'CLASHCTL_KERNEL=mihomo\nINIT_TYPE=nohup\nGH_PROXY=\n' >"$home_dir/.env"
-    printf '#!/bin/sh\nprintf 25500\n' >"$home_dir/bin/yq"
-    chmod +x "$home_dir/bin/yq"
     : >"$COMPONENT_DOWNLOADS"
     shell_args=()
     [ "$shell" != zsh ] || shell_args=(-f)

@@ -73,6 +73,8 @@ elif kind == "fzf":
 elif kind == "yq":
     if args == ["--version"]:
         print("yq (https://github.com/mikefarah/yq/) version v4.53.3")
+    elif args[:2] == ["eval-all", "-ne"]:
+        print("true")
     elif "-n" in args:
         print(json.dumps({"name": os.environ["NODE"]}))
     elif "-i" in args and "PROFILE_PATH" in os.environ:

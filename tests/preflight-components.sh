@@ -82,7 +82,7 @@ printf 'new-kernel\n' >"$SOURCE_DIR/kernel"
 gzip -c -- "$SOURCE_DIR/kernel" >"$ARCHIVE_DIR/kernel.gz"
 
 mkdir -p -- "$SOURCE_DIR/yq"
-printf 'new-yq\n' >"$SOURCE_DIR/yq/yq_linux_amd64"
+cp -- "$(command -v yq)" "$SOURCE_DIR/yq/yq_linux_amd64"
 printf 'manual page\n' >"$SOURCE_DIR/yq/yq.1"
 printf '#!/bin/sh\n' >"$SOURCE_DIR/yq/install-man-page.sh"
 chmod 0777 "$SOURCE_DIR/yq/yq_linux_amd64" "$SOURCE_DIR/yq/install-man-page.sh"
@@ -282,7 +282,7 @@ unzip_zip >"$stdout_file" 2>"$stderr_file" ||
     fail "component installation failed: $(<"$stderr_file")"
 
 assert_eq new-kernel "$(<"$BIN_KERNEL")" 'kernel replacement'
-assert_eq new-yq "$(<"$BIN_YQ")" 'yq replacement'
+cmp "$SOURCE_DIR/yq/yq_linux_amd64" "$BIN_YQ" || fail 'yq replacement'
 assert_eq new-converter "$(<"$BIN_SUBCONVERTER")" 'subconverter replacement'
 assert_eq fresh-rule "$(<"$BIN_SUBCONVERTER_DIR/config/fresh.ini")" \
     'subconverter archive content'
@@ -382,13 +382,13 @@ unzip_zip >"$WORK_DIR/invalid-layout.stdout" 2>"$stderr_file" || rc=$?
 assert_eq 1 "$rc" 'invalid subconverter layout failure status'
 assert_contains "$stderr_file" 'subconverter 归档结构无效' \
     'invalid subconverter layout diagnostic'
-assert_contains "$stderr_file" '已废弃布局无效的依赖缓存：subconverter' \
+assert_contains "$stderr_file" '已废弃无效的依赖缓存：subconverter' \
     'invalid subconverter cache discard diagnostic'
 assert_contains "$stderr_file" '安装器将重新下载该组件' \
     'invalid subconverter cache retry diagnostic'
 assert_absent "$ZIP_SUBCONVERTER" 'invalid subconverter layout cache discard'
 assert_eq new-kernel "$(<"$BIN_KERNEL")" 'invalid layout kept completed kernel'
-assert_eq new-yq "$(<"$BIN_YQ")" 'invalid layout kept completed yq'
+cmp "$SOURCE_DIR/yq/yq_linux_amd64" "$BIN_YQ" || fail 'invalid layout replaced completed yq'
 assert_eq old-converter "$(<"$BIN_SUBCONVERTER")" \
     'invalid layout preserved subconverter'
 assert_eq '<html>old-ui</html>' "$(<"$CLASH_RESOURCES_DIR/dist/index.html")" \
@@ -407,7 +407,7 @@ assert_contains "$stderr_file" '准备 subconverter 失败' \
     'subconverter extraction failure diagnostic'
 [ -f "$ZIP_SUBCONVERTER" ] || fail 'non-layout failure removed managed cache'
 assert_eq new-kernel "$(<"$BIN_KERNEL")" 'extraction failure kept completed kernel'
-assert_eq new-yq "$(<"$BIN_YQ")" 'extraction failure kept completed yq'
+cmp "$SOURCE_DIR/yq/yq_linux_amd64" "$BIN_YQ" || fail 'extraction failure replaced completed yq'
 assert_eq old-converter "$(<"$BIN_SUBCONVERTER")" \
     'extraction failure preserved subconverter'
 assert_eq '<html>old-ui</html>' "$(<"$CLASH_RESOURCES_DIR/dist/index.html")" \
@@ -535,12 +535,19 @@ tag_rc=0 tag_out=$(tag_query MetaCubeX/mihomo) || tag_rc=$?
 [ -z "$tag_out" ] || fail 'failed tag query still printed a tag'
 unset GH_PROXY TAG_PROXY_BODY TAG_DIRECT_BODY
 
-# ── 系统 yq 复用：版本门（mikefarah v4 才兼容）与下载跳过 ──
+# ── 系统与本地 yq：检查配置合并能力，再决定是否下载 ──
 fake_bin="$WORK_DIR/fake-path-bin"
 mkdir -p -- "$fake_bin"
 
 make_fake_yq() {
-    printf '#!/usr/bin/env bash\necho "%s"\n' "$1" >"$fake_bin/yq"
+    cat >"$fake_bin/yq" <<EOF
+#!/bin/sh
+case \$1 in
+--version) echo '$1' ;;
+eval-all) echo true; exit ${2:-0} ;;
+*) exit 1 ;;
+esac
+EOF
     chmod 0755 -- "$fake_bin/yq"
 }
 
@@ -587,12 +594,40 @@ assert_eq 'mihomo yq' "$(<"$WORK_DIR/yq-skip-components")" \
 
 # 本地 bin/yq 已存在时不用系统副本（刷新语义不变）
 configure_home yq-local
-printf '#!/bin/sh\n' >"$BIN_BASE_DIR/yq"
-chmod 0755 -- "$BIN_BASE_DIR/yq"
 make_fake_yq 'yq (https://github.com/mikefarah/yq/) version v4.53.6'
+cp -p -- "$fake_bin/yq" "$BIN_BASE_DIR/yq"
 PATH="$fake_bin:$PATH" prepare_zip kernel yq
 assert_eq 'mihomo yq' "$(<"$WORK_DIR/yq-skip-components")" \
     'existing local yq is refreshed rather than replaced by system copy'
+
+make_fake_yq 'yq (https://github.com/mikefarah/yq/) version v4.34.1' 1
+PATH="$fake_bin:$PATH" _get_system_yq && fail 'old v4 parser accepted as system yq'
+old_archive="$ARCHIVE_DIR/yq-old.tar.gz"
+tar -czf "$old_archive" --transform='s/^yq$/yq_linux_fixture/' -C "$fake_bin" yq
+if _install_component yq "$old_archive" >"$WORK_DIR/yq-old.out" 2>&1; then
+    fail 'incompatible archive was installed'
+fi
+assert_absent "$old_archive" 'incompatible managed cache discard'
+assert_contains "$WORK_DIR/yq-old.out" '安装包中的 yq 不支持配置合并所需的表达式' 'incompatible archive diagnostic'
+_yq_is_compatible "$BIN_BASE_DIR/yq" || fail 'incompatible archive replaced working yq'
+cp -p -- "$fake_bin/yq" "$BIN_BASE_DIR/yq"
+(
+    PATH="$fake_bin:$PATH"
+    . "$REPO_DIR/scripts/lib/common.sh"
+    if "$BIN_YQ" --version >"$WORK_DIR/yq-unavailable.out" 2>&1; then fail 'runtime used old yq'; fi
+    assert_contains "$WORK_DIR/yq-unavailable.out" 'install.sh' 'missing compatible yq repair hint'
+)
+PATH="$fake_bin:$PATH" prepare_zip kernel yq
+assert_eq 'mihomo yq' "$(<"$WORK_DIR/yq-skip-components")" 'two old copies require a new yq'
+make_fake_yq 'yq (https://github.com/mikefarah/yq/) version v4.53.6'
+(
+    PATH="$fake_bin:$PATH"
+    . "$REPO_DIR/scripts/lib/common.sh"
+    assert_eq "$fake_bin/yq" "$BIN_YQ" 'runtime fallback with old managed yq'
+)
+PATH="$fake_bin:$PATH" prepare_zip kernel yq
+assert_eq 'mihomo' "$(<"$WORK_DIR/yq-skip-components")" 'compatible system yq replaces an old local parser'
+assert_eq "$fake_bin/yq" "$BIN_YQ" 'selected yq path after fallback'
 
 # 按需补装复用同一入口，但不能携带前次安装的内核或 yq 归档。
 prepare_zip ui

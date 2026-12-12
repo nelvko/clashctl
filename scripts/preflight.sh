@@ -61,9 +61,10 @@ prepare_zip() {
             [ "${_INSTALL_VERBOSE:-}" != 1 ] || _ui_detail '文件' "$BIN_KERNEL"
             continue
         fi
-        # 系统 yq 兼容且本地未下载时复用系统副本，跳过下载（bin/yq 存在则照常刷新）
-        if [ "$item" = yq ] && [ ! -x "${BIN_BASE_DIR}/yq" ] &&
+        # 本地副本缺失或过旧时可复用系统 yq；已有兼容副本的显式刷新仍走下载。
+        if [ "$item" = yq ] && ! _yq_is_compatible "${BIN_BASE_DIR}/yq" &&
             system_yq=$(_get_system_yq); then
+            BIN_YQ=$system_yq
             _ui_info "使用系统 yq: $system_yq"
             continue
         fi
@@ -264,11 +265,11 @@ _component_discard_invalid_cache() {
 
     _managed_cache_file_discard "$archive" || discard_rc=$?
     if [ "$discard_rc" -eq 0 ]; then
-        _ui_warn "已废弃布局无效的依赖缓存：$label"
+        _ui_warn "已废弃无效的依赖缓存：$label"
         _ui_detail "缓存" "$archive"
         _ui_detail "重试" "重新运行安装；安装器将重新下载该组件"
     else
-        _ui_warn "布局无效的依赖缓存未被删除：$label"
+        _ui_warn "无效的依赖缓存未被删除：$label"
         _ui_detail "缓存" "$archive"
         if [ "$discard_rc" -eq 2 ]; then
             _ui_detail "原因" "路径、归属或文件类型未通过托管缓存安全校验"
@@ -818,7 +819,7 @@ _install_component() (
         verifier=(_component_file_is_safe 755)
         ;;
     yq)
-        target=$BIN_YQ root=$BIN_BASE_DIR label=运行组件目录
+        target=$BIN_BASE_DIR/yq root=$BIN_BASE_DIR label=运行组件目录
         verifier=(_component_file_is_safe 755)
         ;;
     subconverter)
@@ -891,6 +892,11 @@ _install_component() (
         _ui_error "$component 文件的归属或权限校验失败"
         return 1
     }
+    if [ "$component" = yq ] && ! _yq_is_compatible "$candidate"; then
+        _ui_error '安装包中的 yq 不支持配置合并所需的表达式'
+        _component_discard_invalid_cache "$component" "$archive"
+        return 1
+    fi
 
     [ ! -e "$target" ] && [ ! -L "$target" ] || had_previous=true
     pending=true
@@ -916,6 +922,7 @@ unzip_zip() {
         esac
         [ -n "$archive" ] || continue
         _install_component "$component" "$archive" || return 1
+        [ "$component" != yq ] || BIN_YQ=$BIN_BASE_DIR/yq
         count=$((count + 1))
     done
     [ "$count" -gt 0 ] || {

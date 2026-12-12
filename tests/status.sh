@@ -112,6 +112,9 @@ if '-i' in args or '--inplace' in args:
 if args == ['--version']:
     print('yq (https://github.com/mikefarah/yq/) version v4.53.3')
     sys.exit(0)
+if args[:2] == ['eval-all', '-ne']:
+    print('true')
+    sys.exit(0)
 try:
     data = json.loads(pathlib.Path(args[-1]).read_text())
     if not isinstance(data, dict):
