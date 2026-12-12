@@ -242,7 +242,6 @@ _install_ui_info() { _install_ui_emit_fd 2 info "$*"; }
 _install_ui_ok() { _install_ui_emit_fd 2 ok "$*"; }
 _install_ui_warn() { _install_ui_emit_fd 2 warn "$*"; }
 _install_ui_error() { _install_ui_emit_fd 2 error "$*"; }
-_install_ui_ok_out() { _install_ui_emit_fd 1 ok "$*"; }
 
 _ui_emit() {
     _ui_emit_fd 2 "$@"
