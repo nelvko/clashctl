@@ -30,17 +30,20 @@ EOF
 }
 
 set_system_proxy() {
-    local mixed_port http_port socks_port auth proxy_values
+    local mixed_port http_port socks_port auth_base64 auth_prefix proxy_values
     proxy_values=$(
         "$BIN_YQ" \
-            '[.mixed-port // "", .port // "", .socks-port // "", .authentication[0] // ""] | join("|")' \
+            '[.mixed-port // "", .port // "", .socks-port // "", (.authentication[0] // "" | @base64)] | join("|")' \
             "$CLASH_CONFIG_RUNTIME"
     ) || {
         _ui_error '无法读取运行配置中的代理连接信息'
         return 1
     }
-    IFS='|' read -r mixed_port http_port socks_port auth <<<"$proxy_values"
-    [ -n "$auth" ] && auth=$auth@
+    IFS='|' read -r mixed_port http_port socks_port auth_base64 <<<"$proxy_values"
+    auth_prefix=$(_proxy_auth_prefix "$auth_base64") || {
+        _ui_error '无法读取运行配置中的代理认证信息'
+        return 1
+    }
 
     local bind_addr
     bind_addr=$(_get_bind_addr) || return 1
@@ -49,8 +52,8 @@ set_system_proxy() {
         _ui_error '运行配置缺少可用的 HTTP 或 SOCKS 代理端口'
         return 1
     fi
-    local http_proxy_addr="http://${auth}${bind_addr}:$http_port"
-    local socks_proxy_addr="socks5h://${auth}${bind_addr}:$socks_port"
+    local http_proxy_addr="http://${auth_prefix}${bind_addr}:$http_port"
+    local socks_proxy_addr="socks5h://${auth_prefix}${bind_addr}:$socks_port"
     local no_proxy_addr="localhost,127.0.0.1,::1"
 
     export http_proxy=$http_proxy_addr

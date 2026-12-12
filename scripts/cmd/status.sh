@@ -165,7 +165,7 @@ _status_proxy_addresses() {
     socks_address='未配置'
     [ -e "$CLASH_CONFIG_RUNTIME" ] || return 0
 
-    local values mixed_port http_port socks_port bind_addr allow_lan host port auth_base64 auth='' auth_prefix=''
+    local values mixed_port http_port socks_port bind_addr allow_lan host port auth_base64 auth_prefix
     if ! values=$("$BIN_YQ" -er 'select(tag == "!!map") |
         [.mixed-port // 0, .port // 0, .socks-port // 0,
          .bind-address // "*", .allow-lan // false,
@@ -177,19 +177,10 @@ _status_proxy_addresses() {
     # 非空白分隔符保留空字段；认证字段用 base64 避免换行、制表符干扰拆分。
     values=${values//$'\t'/$'\x1f'}
     IFS=$'\x1f' read -r mixed_port http_port socks_port bind_addr allow_lan auth_base64 <<<"$values"
-    if [ -n "$auth_base64" ]; then
-        if ! auth=$(printf '%s' "$auth_base64" | base64 --decode 2>/dev/null && printf '.'); then
-            http_address='无法读取'
-            socks_address='无法读取'
-            return 0
-        fi
-        auth=${auth%.}
-        if [ -n "$auth" ]; then
-            case $auth in
-            *:*) auth_prefix="$(_status_urlencode "${auth%%:*}"):$(_status_urlencode "${auth#*:}")@" ;;
-            *) auth_prefix="$(_status_urlencode "$auth")@" ;;
-            esac
-        fi
+    if ! auth_prefix=$(_proxy_auth_prefix "$auth_base64" 2>/dev/null); then
+        http_address='无法读取'
+        socks_address='无法读取'
+        return 0
     fi
     case $allow_lan in
     false) host=127.0.0.1 ;;
@@ -226,21 +217,6 @@ _status_local_host() {
     case $host in '' | *[!a-zA-Z0-9.:%_-]*) return 1 ;; esac
     case $host in *:*) host="[${host//%/%25}]" ;; esac
     printf '%s\n' "$host"
-}
-
-_status_urlencode() {
-    local LC_ALL=C value=$1 encoded='' character code index
-    for ((index = 0; index < ${#value}; index++)); do
-        character=${value:index:1}
-        case $character in
-        [a-zA-Z0-9._~-]) encoded+=$character ;;
-        *)
-            printf -v code '%%%02X' "'$character"
-            encoded+=$code
-            ;;
-        esac
-    done
-    printf '%s' "$encoded"
 }
 
 _status_render() {
