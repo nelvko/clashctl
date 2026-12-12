@@ -307,6 +307,38 @@ assert_public_tree_modes "$CLASH_RESOURCES_DIR/dist" 'Web UI modes'
 assert_no_stages
 assert_contains "$stderr_file" '运行组件已安装' 'successful component installation output'
 
+# 在旧 dist 移开、新 dist 尚未落位的间隙尝试发布 TUN。缩短等锁时间，避免测试自锁。
+(
+    configure_home concurrent-ui
+    BIN_YQ=${TEST_YQ:-yq}
+    CLASH_CONFIG_RUNTIME="$CLASHCTL_HOME/runtime.yaml"
+    runtime_next="$CLASHCTL_HOME/runtime.next"
+    "$BIN_YQ" '.tun.enable = true' "$REPO_DIR/resources/mixin.yaml.example" >"$runtime_next"
+    "$BIN_YQ" '.external-ui-url = "https://example.invalid/new.zip"' "$runtime_next" >"$runtime_next.custom"
+    mkdir "$CLASH_RESOURCES_DIR/dist/.clashctl-pending"
+    real_acquire=$(declare -f _directory_lock_acquire)
+    eval "${real_acquire/_directory_lock_acquire/_acquire_now}"
+    _directory_lock_acquire() { _acquire_now "$1" 0; }
+    function /bin/mv() {
+        if [ "${3##*/}" = dist ] && [ "$4" = "$CLASH_RESOURCES_DIR/dist" ]; then
+            for pending_config in "$runtime_next" "$runtime_next.custom"; do
+                if _publish_runtime_config "$pending_config" >"$WORK_DIR/busy-ui" 2>&1; then
+                    fail 'runtime published during UI replacement'
+                fi
+            done
+            assert_absent "$CLASH_RESOURCES_DIR/dist" 'UI directory before installation'
+            : >"$WORK_DIR/checked-ui"
+        fi
+        command /bin/mv "$@"
+    }
+    _install_component ui "$ZIP_UI" || fail 'concurrent UI installation failed'
+    [ -f "$WORK_DIR/checked-ui" ] || fail 'UI race was not exercised'
+    assert_absent "$CLASHCTL_HOME/.ui.lock.d" 'UI lock after installation'
+    _publish_runtime_config "$runtime_next" || fail 'TUN could not retry after UI installation'
+    [ -f "$CLASH_RESOURCES_DIR/dist/index.html" ] || fail 'installed UI missing'
+    assert_absent "$CLASH_RESOURCES_DIR/dist/.clashctl-pending" 'UI marker after installation'
+)
+
 # yq 最终落位校验失败，只恢复 yq；此前成功的内核保留，后续组件不处理。
 configure_home single-rollback
 seed_existing_components

@@ -898,6 +898,12 @@ _install_component() (
         return 1
     fi
 
+    # 归档下载、解压和校验不占用 UI 锁。失败时先恢复旧目录，再允许 TUN 发布。
+    if [ "$component" = ui ]; then
+        trap 'rc=$?; trap "" HUP INT TERM; _component_cleanup || rc=1; _ui_lock_release || true; exit "$rc"' EXIT
+        trap 'exit 129' HUP
+        _ui_lock_acquire || return 1
+    fi
     [ ! -e "$target" ] && [ ! -L "$target" ] || had_previous=true
     pending=true
     if [ "$had_previous" = true ]; then

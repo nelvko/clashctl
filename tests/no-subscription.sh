@@ -130,6 +130,16 @@ assert_runtime 'has("dns") | not' 'direct mode received an unsolicited DNS liste
     _merge_config
     [ -z "$(find "$WORK_DIR/outside" -mindepth 1 -print -quit)" ] || fail 'UI preparation followed a symlink'
     rm -- "$ui_dir"
+    # 等锁时安装失败，恢复的旧 dist 可能是链接。持锁后必须重新判断。
+    (
+        real_lock=$(declare -f _ui_lock_acquire)
+        eval "${real_lock/_ui_lock_acquire/_original_ui_lock}"
+        _ui_lock_acquire() { _original_ui_lock && ln -s "$WORK_DIR/outside" "$ui_dir"; }
+        _merge_config
+    )
+    [ -L "$ui_dir" ] && [ -z "$(find "$WORK_DIR/outside" -mindepth 1 -print -quit)" ] ||
+        fail 'UI preparation followed a symlink restored while waiting for the lock'
+    rm -- "$ui_dir"
     mkdir "$ui_dir"
     printf installed >"$ui_dir/index.html"
     _merge_config

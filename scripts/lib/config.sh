@@ -193,17 +193,45 @@ _require_base_config() {
   return 1
 }
 
-# Mihomo 在 TUN 生效后同步下载空目录的 UI，下载结束前退出不会清理策略路由。
-# 只为默认面板放一个空目录，保留 /ui/ 路由，首次 clashctl ui 仍按 index.html 判断并安装。
-_publish_runtime_config() {
-  local candidate=$1 dir="$CLASH_RESOURCES_DIR/dist" defer='' entry created=false
-  if [ "${CLASHCTL_KERNEL:-mihomo}" = mihomo ] && [ ! -L "$CLASH_RESOURCES_DIR" ] &&
-      [ ! -L "$dir" ] && [ ! -e "$dir/index.html" ]; then
-    defer=$("$BIN_YQ" '
-      .tun.enable == true and .external-ui == "dist" and (.external-ui-name // "") == "" and
-      .external-ui-url == "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"
-    ' "$candidate") || return 1
+# UI 替换时会先移走旧 dist。面板安装与运行配置发布只在操作 dist 期间互斥。
+_ui_lock_acquire() {
+  if ! declare -F _directory_lock_acquire >/dev/null 2>&1; then
+    # shellcheck source=operation-lock.sh
+    . "${BASH_SOURCE[0]%/*}/operation-lock.sh" || return 1
   fi
+  _directory_lock_acquire "$CLASHCTL_HOME/.ui.lock.d" 5 || {
+    _errorcat '无法锁定面板目录，请稍后重试'
+    _directory_lock_report "$CLASHCTL_HOME/.ui.lock.d"
+    return 1
+  }
+}
+
+_ui_lock_release() {
+  [ -n "${_DIRECTORY_LOCK_PID:-}" ] || return 0
+  _directory_lock_release "$CLASHCTL_HOME/.ui.lock.d" "$_DIRECTORY_LOCK_PID" "$_DIRECTORY_LOCK_TOKEN"
+}
+
+# Mihomo 在 TUN 生效后同步下载空目录的 UI，下载结束前退出不会清理策略路由。
+# 仅为默认面板预留空目录，首次 clashctl ui 仍按 index.html 判断并安装。
+_publish_runtime_config() (
+  local candidate=$1 dir="$CLASH_RESOURCES_DIR/dist" defer='' entry created=false
+  if [ "${CLASHCTL_KERNEL:-mihomo}" = mihomo ] && [ ! -e "$dir/index.html" ]; then
+    trap 'trap "" HUP INT TERM; _ui_lock_release' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    _ui_lock_acquire || return 1
+    # 等锁时旧目录可能被恢复为符号链接，必须在锁内判断。
+    if [ ! -L "$CLASH_RESOURCES_DIR" ] && [ ! -L "$dir" ] && [ ! -e "$dir/index.html" ]; then
+      defer=$("$BIN_YQ" '
+        .tun.enable == true and .external-ui == "dist" and (.external-ui-name // "") == "" and
+        .external-ui-url == "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"
+      ' "$candidate") || return 1
+    fi
+  fi
+
+  # 仅影响发布子进程，避免改名成功后被中断，调用方却按失败回滚。
+  trap '' INT TERM HUP
   if [ "$defer" = true ]; then
     mkdir -p -m 0755 -- "$dir" || return 1
     entry=$(find "$dir" -mindepth 1 -print -quit) || return 1
@@ -222,7 +250,7 @@ _publish_runtime_config() {
   if [ "$defer" = false ] && [ -d "$dir/.clashctl-pending" ]; then
     rmdir -- "$dir/.clashctl-pending" 2>/dev/null || true
   fi
-}
+)
 
 _merge_config() {
   _require_base_config || return 1
