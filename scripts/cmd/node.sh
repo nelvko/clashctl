@@ -160,10 +160,12 @@ _node_provider_proxies() {
 #   none   不存在
 _node_classify() {
     local exists is_group
+    # yq 的动态键也支持通配符，节点名里的 * 和 ? 必须按字面量匹配。
     IFS=$'\t' read -r exists is_group < <(
         _node_curl GET /proxies | NODE_NAME=$1 "$BIN_YQ" -p json '
-            [(.proxies[strenv(NODE_NAME)] != null),
-             (.proxies[strenv(NODE_NAME)].all != null)] | @tsv' 2>/dev/null
+            (strenv(NODE_NAME) | @base64) as $id |
+            (.proxies | to_entries | .[] | select((.key | @base64) == $id) | .value) as $item |
+            [($item != null), ($item.all != null)] | @tsv' 2>/dev/null
     )
     if [ "$exists" != true ]; then
         printf 'none'
@@ -879,14 +881,30 @@ _node_delay_primary() {
 }
 
 _node_delay_one() {
-    local name=$1 qs=$2 provider=${3:-} enc endpoint resp delay
+    local name=$1 qs=$2 provider=${3:-} enc endpoint resp code delay
     enc=$(_node_urlencode "$name")
-    endpoint="/proxies/$enc/delay"
-    if [ -n "$provider" ]; then
+    if [ -z "$provider" ]; then
+        resp=$(_node_curl GET "/proxies/$enc/delay?$qs")
+        delay=$("$BIN_YQ" -p json '.delay // ""' <<<"$resp" 2>/dev/null)
+    else
         endpoint="/providers/proxies/$(_node_urlencode "$provider")/$enc/healthcheck"
+        resp=$(_node_curl GET "$endpoint?$qs" -w $'\n%{http_code}') || {
+            _errorcat '代理提供者测速请求失败，请检查内核控制器'
+            return 1
+        }
+        code=${resp##*$'\n'}
+        case $code in
+        200)
+            delay=$("$BIN_YQ" -e -p json '.delay | select(tag == "!!int" and . >= 0)' <<<"${resp%$'\n'*}" 2>/dev/null) || {
+                _errorcat '代理提供者测速响应无效'
+                return 1
+            }
+            ;;
+        504) delay='' ;;
+        404) _errorcat '代理提供者节点或测速接口不存在（HTTP 404），请尝试按组测速'; return 1 ;;
+        *) _errorcat "代理提供者测速失败（HTTP $code），请检查内核日志"; return 1 ;;
+        esac
     fi
-    resp=$(_node_curl GET "$endpoint?$qs")
-    delay=$("$BIN_YQ" -p json '.delay // ""' <<<"$resp" 2>/dev/null)
     printf '%s\t%s\n' "$name" "$delay"
 }
 
@@ -1103,7 +1121,9 @@ EOF
         fi
     fi
     _ui_emit_fd 1 step "正在测速节点 [$target]..."
-    _node_delay_one "$target" "timeout=${timeout}&url=$(_node_urlencode "$url")" "$provider" | _node_print_delays
+    local row
+    row=$(_node_delay_one "$target" "timeout=${timeout}&url=$(_node_urlencode "$url")" "$provider") || return 1
+    _node_print_delays <<<"$row"
 }
 
 ########################################
