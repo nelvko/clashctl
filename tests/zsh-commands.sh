@@ -60,6 +60,8 @@ if kind == "curl":
         body = json.loads(args[args.index("--data-binary") + 1])
         pathlib.Path(os.environ["CLASHCTL_HOME"], "data", "selected").write_text(json.dumps([route, body["name"]], ensure_ascii=False))
         print("204", end="")
+    elif route == "/providers/proxies":
+        print('{"providers": {}}', end="")
     else:
         data = {"delay": 31} if route.startswith("/proxies/") and "/delay" in route else {"节点 A 🇭🇰": 31, "DIRECT": 5} if "/delay" in route else {"proxies": proxies} if route == "/proxies" else proxies[route.removeprefix("/proxies/")]
         print(json.dumps(data), end="")
@@ -85,6 +87,8 @@ elif kind == "yq":
         if "NODE_NAME" in expression:
             item = data["proxies"].get(os.environ["NODE_NAME"])
             print(f'{str(item is not None).lower()}\t{str(item is not None and "all" in item).lower()}')
+        elif ".providers" in expression:
+            assert data == {"providers": {}}
         elif "to_entries" in expression:
             for name, value in data.get("proxies", data).items():
                 if "select(.value.all != null)" in expression and "all" in value:
@@ -144,7 +148,7 @@ def run(command, expected=0, contains="", input_text="", tty=False, extra=None, 
     output = result.stdout + result.stderr
     assert result.returncode == expected, (command, result.returncode, output)
     assert contains in output, (command, output)
-    for error in ["bad substitution", "read-only variable", "command not found", "key="]:
+    for error in ["bad substitution", "read-only variable", "command not found", "key=", "Traceback"]:
         assert error not in output, (command, output)
     count += 1
 

@@ -145,6 +145,15 @@ _node_proxies() {
         | [.key, .value.type] | @tsv' 2>/dev/null
 }
 
+# Mihomo 不把 provider 的成员放入 /proxies。Compatible 只映射已有节点和组。
+_node_provider_proxies() {
+    _node_curl GET /providers/proxies | "$BIN_YQ" -p json '
+        .providers | to_entries | .[]
+        | select(.value.vehicleType != "Compatible") | .key as $provider
+        | .value.proxies[] | select(.all == null)
+        | [.name, (.type // "—"), $provider] | @tsv' 2>/dev/null
+}
+
 # 单次拉取 /proxies，判定名称属于哪一类，结果打到 stdout：
 #   group  含 .all 成员列表的策略组
 #   proxy  无 .all 的叶子节点
@@ -556,12 +565,13 @@ _node_pick_group() {
 _node_pick_proxy() {
     local prompt=$1
     local names=() types=() name type i
-    while IFS=$'\t' read -r name type; do
-        [ -n "$name" ] && {
-            names+=("$name")
-            types+=("$type")
-        }
-    done < <(_node_proxies)
+    declare -A seen=()
+    while IFS=$'\t' read -r name type _; do
+        [ -n "$name" ] && [ -z "${seen[$name]:-}" ] || continue
+        seen["$name"]=1
+        names+=("$name")
+        types+=("$type")
+    done < <(_node_proxies; _node_provider_proxies)
 
     [ ${#names[@]} -eq 0 ] && {
         _errorcat "未获取到可测速的节点"
@@ -869,9 +879,13 @@ _node_delay_primary() {
 }
 
 _node_delay_one() {
-    local name=$1 qs=$2 enc resp delay
+    local name=$1 qs=$2 provider=${3:-} enc endpoint resp delay
     enc=$(_node_urlencode "$name")
-    resp=$(_node_curl GET "/proxies/$enc/delay?$qs")
+    endpoint="/proxies/$enc/delay"
+    if [ -n "$provider" ]; then
+        endpoint="/providers/proxies/$(_node_urlencode "$provider")/$enc/healthcheck"
+    fi
+    resp=$(_node_curl GET "$endpoint?$qs")
     delay=$("$BIN_YQ" -p json '.delay // ""' <<<"$resp" 2>/dev/null)
     printf '%s\t%s\n' "$name" "$delay"
 }
@@ -956,12 +970,6 @@ _node_delay_group() {
     200) _node_delay_primary "$group" "$body" ;;
     *) _node_delay_fallback "$group" "$url" "$timeout" ;; # 旧内核无 /group 端点：回退逐节点
     esac
-}
-
-_node_delay_proxy() {
-    local proxy=$1 url=$2 timeout=$3
-    _ui_emit_fd 1 step "正在测速节点 [$proxy]..."
-    _node_delay_member_rows "$url" "$timeout" "$proxy" | _node_print_delays
 }
 
 _node_delay() {
@@ -1060,36 +1068,42 @@ EOF
         return 1
     }
 
-    case $mode in
-    group)
-        [ -z "$target" ] && { target=$(_node_pick_group "请选择要测速的策略组：" all) || return 1; }
-        _node_delay_group "$target" "$url" "$timeout"
-        ;;
-    proxy)
-        if [ -z "$target" ]; then
+    if [ -z "$target" ]; then
+        if [ "$mode" = proxy ]; then
             target=$(_node_pick_proxy "请选择要测速的节点：") || return 1
-        elif [ "$(_node_classify "$target")" != proxy ]; then
-            _failcat "节点 [$target] 不存在"
-            return 1
-        fi
-        _node_delay_proxy "$target" "$url" "$timeout"
-        ;;
-    auto)
-        if [ -z "$target" ]; then
+        else
             target=$(_node_pick_group "请选择要测速的策略组：" all) || return 1
-            _node_delay_group "$target" "$url" "$timeout"
-            return
+            mode=group
         fi
-        case $(_node_classify "$target") in
-        group) _node_delay_group "$target" "$url" "$timeout" ;;
-        proxy) _node_delay_proxy "$target" "$url" "$timeout" ;;
-        *)
-            _errorcat "未找到策略组或节点：$target"
+    fi
+
+    local kind=$mode name source provider=''
+    [ "$mode" = group ] || kind=$(_node_classify "$target")
+    if [ "$kind" = group ] && [ "$mode" != proxy ]; then
+        _node_delay_group "$target" "$url" "$timeout"
+        return
+    fi
+    # 裸名称优先匹配组；-p 允许指定与策略组同名的 provider 节点。
+    if [ "$kind" != proxy ]; then
+        while IFS=$'\t' read -r name _ source; do
+            [ "$name" = "$target" ] && [ -n "$source" ] || continue
+            if [ -n "$provider" ]; then
+                _errorcat "多个代理提供者包含同名节点 [$target]，请用 clashctl node delay -g <组名> 按组测速"
+                return 1
+            fi
+            provider=$source
+        done < <(_node_provider_proxies)
+        if [ -z "$provider" ]; then
+            if [ "$mode" = proxy ]; then
+                _failcat "节点 [$target] 不存在"
+            else
+                _errorcat "未找到策略组或节点：$target"
+            fi
             return 1
-            ;;
-        esac
-        ;;
-    esac
+        fi
+    fi
+    _ui_emit_fd 1 step "正在测速节点 [$target]..."
+    _node_delay_one "$target" "timeout=${timeout}&url=$(_node_urlencode "$url")" "$provider" | _node_print_delays
 }
 
 ########################################

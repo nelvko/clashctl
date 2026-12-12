@@ -95,6 +95,9 @@ rules:
 ```bash
 clashctl node ls "自建节点"
 clashctl node use "自建节点" "Example-HY2"
+clashctl node delay -p "Example-HY2"
 ```
 
-上例验证了链接解析和节点切换。实际连接取决于服务器、传输参数和证书。修改 `self.txt` 后可以用 `clashctl stop`、`clashctl start` 重新加载，期间代理会短暂中断。节点分享链接由 Mihomo 读取，`clashctl sub add` 仍用于订阅或配置文件。
+单节点测速优先使用主配置里的同名节点。若多个提供者都有同名节点，请用 `clashctl node delay -g "自建节点"` 按组测速。示例地址仅作演示，实际连接取决于服务器、传输参数和证书。
+
+修改 `self.txt` 后可以用 `clashctl stop`、`clashctl start` 重新加载，期间代理会短暂中断。节点分享链接由 Mihomo 读取，`clashctl sub add` 仍用于订阅或配置文件。
