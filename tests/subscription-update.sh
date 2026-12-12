@@ -85,12 +85,46 @@ reject --url "$new"
 assert_unchanged
 printf 'mode: rule\n' >"$CLASH_CONFIG_MIXIN"
 
+# 选择订阅名写入失败时不能切换服务，写入空间不足也不能截断原主配置。
+(
+    fail_selection() {
+        [[ "$*" != *'.use = strenv(PROFILE_NAME)'* ]] || return 1
+        "${TEST_YQ:-yq}" "$@"
+    }
+    if BIN_YQ=fail_selection clashsub use 备用 >"$out" 2>&1; then fail 'selection write failed silently'; fi
+    assert_unchanged
+)
+(
+    cat() {
+        case ${1:-} in
+        "$secondary"|*/.profile.update.*/next|*.bak) printf partial; return 1 ;;
+        esac
+        command cat "$@"
+    }
+    if clashsub use 备用 >"$out" 2>&1; then fail 'partial base write accepted'; fi
+    assert_unchanged
+    reject --url "$new"
+    assert_unchanged
+)
+
 # 切换 BASE 后中断，仍须完成回滚并释放锁。
 (
     _merge_config_restart() { kill -TERM "$BASHPID"; return 1; }
     rc=0
     update --url "$new" || rc=$?
     [ "$rc" = 143 ] || fail 'interrupt status lost'
+    assert_unchanged
+    rc=0
+    clashsub use 备用 >"$out" 2>&1 || rc=$?
+    [ "$rc" = 143 ] || fail 'selection lost interrupt status'
+    assert_unchanged
+)
+# 删除操作读取当前订阅时被中断，不能把读取失败当作未选中。
+(
+    _sub_current() { kill -TERM "$_DIRECTORY_LOCK_PID"; return 1; }
+    rc=0
+    clashsub del '订阅 A' >"$out" 2>&1 || rc=$?
+    [ "$rc" = 143 ] || fail 'deletion lost interrupt status'
     assert_unchanged
 )
 # 损坏的订阅路径不能覆盖运行文件，硬链接也必须拒绝。
@@ -115,12 +149,20 @@ esac
 exec /bin/mv "$@"
 EOF
 chmod +x "$WORK_DIR/fail/mv"
-for target in copy "$primary" "$CLASH_PROFILES_META" "$CLASH_CONFIG_RUNTIME"; do
+for target in copy "$primary" "$CLASH_PROFILES_META" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_RUNTIME"; do
     PATH="$WORK_DIR/fail:$PATH" FAIL_AT=$target reject --url "$new"
+    assert_unchanged
+done
+for target in "$CLASH_PROFILES_META" "$CLASH_CONFIG_BASE" "$CLASH_CONFIG_RUNTIME"; do
+    if PATH="$WORK_DIR/fail:$PATH" FAIL_AT=$target clashsub use 备用 >"$out" 2>&1; then fail "switched despite failure at $target"; fi
     assert_unchanged
 done
 
 # 普通更新和换链接都不能覆盖下载期间的并发操作。
+CONCURRENT_EDIT='.use = "备用"' reject --url "$new"
+[ "$(_sub_current)" = 备用 ] && [ "$(_sub_get '订阅 A' url)" = "$old" ] || fail 'implicit update followed a stale selection'
+cp "$WORK_DIR/before/profiles.yaml" "$CLASH_PROFILES_META"
+assert_unchanged
 for expression in '.profiles[0].url = "file:///changed"' '.profiles[0].path = "/changed"' \
     '.profiles[1].url = strenv(NEW_URL)' 'del(.profiles[0])'; do
     NEW_URL=$new CONCURRENT_EDIT=$expression reject '订阅 A' --url "$new"
@@ -159,6 +201,9 @@ if grep -Fq 'private%20token' "$out" "$CLASH_PROFILES_LOG"; then fail 'batch upd
 FAIL_START=1 reject --url "$old"
 grep -q '服务重启失败' "$out" || fail 'service failure not explained'
 [ "$(_sub_get '订阅 A' url)" = "$old" ] || fail 'service failure reverted metadata only'
+if FAIL_START=1 clashsub use 备用 >"$out" 2>&1; then fail 'restart failure lost during selection'; fi
+[ "$(_sub_current)" = 备用 ] && cmp "$secondary" "$CLASH_CONFIG_BASE" || fail 'selection changed after failed restart'
+clashsub use '订阅 A' >"$out" 2>&1 || fail 'could not reselect original subscription'
 
 # 订阅名允许字面量问号、星号，不能改到同前缀的另一条记录。
 _sub_rename_locked 备用 '订阅 *' >/dev/null

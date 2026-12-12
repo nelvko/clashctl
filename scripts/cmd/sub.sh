@@ -656,13 +656,14 @@ EOF
 }
 
 _sub_del_locked() {
-    local name=$1
+    local name=$1 current
     _sub_has "$name" || {
         _errorcat "订阅不存在：$name"
         return 1
     }
 
-    [ "$(_sub_current)" = "$name" ] && {
+    current=$(_sub_current) || return 1
+    [ "$current" = "$name" ] && {
         _errorcat "删除失败：订阅 [$name] 正在使用中，请先切换订阅"
         return 1
     }
@@ -820,7 +821,7 @@ EOF
 }
 
 _sub_use_locked() {
-    local name=$1 rc=0
+    local name=$1
     _sub_has "$name" || {
         _errorcat "订阅不存在：$name"
         return 1
@@ -834,47 +835,7 @@ _sub_use_locked() {
         return 1
     }
     _valid_sub_nodes "$path" || return 1
-    _sub_apply_profile "$name" "$path" || rc=$?
-    [ "$rc" -ne 1 ] || return 1
-
-    PROFILE_NAME=$name "$BIN_YQ" -i '.use = strenv(PROFILE_NAME)' "$CLASH_PROFILES_META"
-    _logging_sub "🔥 订阅已切换为：[$name]"
-    _sub_activation_result "$rc"
-}
-
-# 切换和更新共用。保留 _merge_config_restart 的返回码，供调用方决定是否回滚订阅记录。
-_sub_apply_profile() {
-    local name=$1 path=$2 rc=0 base_existed=true
-    # 切换前备份 BASE：合并校验失败（rc=1）时连同运行配置一起回滚，避免 BASE 与 runtime 不一致
-    if [ -e "$CLASH_CONFIG_BASE" ] || [ -L "$CLASH_CONFIG_BASE" ]; then
-        cat "$CLASH_CONFIG_BASE" >"${CLASH_CONFIG_BASE}.bak" || {
-            _errorcat "无法备份当前配置（磁盘已满？），已取消切换"
-            return 1
-        }
-    else
-        base_existed=false
-    fi
-    if cat "$path" >"$CLASH_CONFIG_BASE"; then
-        _merge_config_restart || rc=$?
-    else
-        _errorcat '无法写入订阅配置，已取消切换'
-        rc=1
-    fi
-    if [ "$rc" -eq 1 ]; then
-        if [ "$base_existed" = true ]; then
-            cat "${CLASH_CONFIG_BASE}.bak" >"$CLASH_CONFIG_BASE" || {
-                _errorcat "回滚失败，原配置备份在 ${CLASH_CONFIG_BASE}.bak，请手动恢复"
-                return 1
-            }
-        else
-            command rm -f -- "$CLASH_CONFIG_BASE" || return 1
-        fi
-        /usr/bin/rm -f "${CLASH_CONFIG_BASE}.bak"
-        _errorcat "订阅 [$name] 校验未通过（含 Mixin 合并结果），已回滚"
-        return 1
-    fi
-    /usr/bin/rm -f "${CLASH_CONFIG_BASE}.bak"
-    return "$rc"
+    _sub_commit_profile "$name" "$path" "$name"
 }
 
 _sub_activation_result() {
@@ -1014,7 +975,11 @@ EOF
         return "$rc"
     }
 
-    [ -z "$name" ] && name=$(_sub_current)
+    local selected=''
+    if [ -z "$name" ]; then
+        selected=$(_sub_current) || return 1
+        name=$selected
+    fi
     [ -z "$name" ] && {
         # 无当前订阅：交互终端回退选择，非交互环境保持可脚本的明确报错
         if [ -t 0 ] && [ -t 1 ]; then
@@ -1033,12 +998,12 @@ EOF
             return 1
         fi
     fi
-    _sub_update_one "$name" "$strategy" "$replacement"
+    _sub_update_one "$name" "$strategy" "$replacement" "$selected"
 }
 
 # 更新单个订阅：下载/校验在锁外，提交在锁内（供单个与 --all 复用）
 _sub_update_one() {
-    local name=$1 strategy=$2 replacement=${3:-}
+    local name=$1 strategy=$2 replacement=${3:-} selected=${4:-}
     _sub_has "$name" || {
         _errorcat "订阅不存在：$name"
         return 1
@@ -1063,7 +1028,7 @@ $_SUB_DL_DEBUG_HINT}"
     fi
 
     local dl_file=$_SUB_DL_FILE
-    _with_profiles_lock _sub_update_locked "$name" "$url" "$path" "$dl_file" "$FETCH_USERINFO" "$old_url" || rc=$?
+    _with_profiles_lock _sub_update_locked "$name" "$url" "$path" "$dl_file" "$FETCH_USERINFO" "$old_url" "$selected" || rc=$?
     [ "$rc" -eq 0 ] || /usr/bin/rm -f -- "$dl_file"
     return "$rc"
 }
@@ -1095,25 +1060,32 @@ _sub_update_path_safe() {
     done
 }
 
-_sub_restore_update() {
-    local stage=$1 profile=$2 path=$3 failed=false
-    # 同盘 mv 成功后 next 才会消失，只恢复确实被换过的文件。
-    if [ ! -e "$profile/next" ]; then
-        if [ -f "$profile/previous" ]; then
-            command mv -fT -- "$profile/previous" "$path" || failed=true
-        else
-            command rm -f -- "$path" || failed=true
-        fi
+# next 位于目标文件所在文件系统的私有暂存目录中。先写好所有新文件和备份，再逐个改名。
+_sub_prepare_file() {
+    local next=$1 target=$2
+    [ ! -L "$target" ] && chmod 0600 -- "$next" || return 1
+    [ ! -e "$target" ] || { [ -f "$target" ] && cp -p -- "$target" "$next.previous"; }
+}
+
+_sub_restore_file() {
+    local next=$1 target=$2
+    # 仅已成功改名的文件需要恢复。没有备份表示原文件不存在。
+    [ ! -e "$next" ] || return 0
+    if [ -f "$next.previous" ]; then
+        command mv -fT -- "$next.previous" "$target"
+    else
+        command rm -f -- "$target"
     fi
-    if [ ! -e "$stage/next" ]; then
-        command mv -fT -- "$stage/previous" "$CLASH_PROFILES_META" || failed=true
-    fi
-    [ "$failed" = false ] || _errorcat "订阅回滚失败，请检查备份：$stage 和 $profile"
 }
 
 _sub_update_locked() {
-    local name=$1 url=$2 path=$3 dl_file=$4 userinfo=$5 old_url=$6
-    local stage profile current rc=0 interrupted=0
+    local name=$1 url=$2 path=$3 dl_file=$4 userinfo=$5 old_url=$6 selected=${7:-} current
+    # 无参更新可能读到了另一次切换尚未提交的选中记录。
+    current=$(_sub_current) || return 1
+    if [ -n "$selected" ] && [ "$selected" != "$current" ]; then
+        _errorcat '下载期间已切换订阅，请重新更新'
+        return 1
+    fi
     # 普通更新也要复核链接，防止定时任务用旧下载覆盖刚换好的订阅。
     if ! _sub_has "$name" || [ "$(_sub_get "$name" url)" != "$old_url" ] ||
         [ "$(_sub_get "$name" path)" != "$path" ]; then
@@ -1121,46 +1093,74 @@ _sub_update_locked() {
         return 1
     fi
     _sub_check_replacement "$old_url" "$url" || return 1
-    current=$(_sub_current) || return 1
     if ! _sub_update_path_safe "$path"; then
         _errorcat "订阅配置路径无效：$name"
         return 1
     fi
+    _sub_commit_profile "$name" "$path" "$current" "$dl_file" "$url" "$userinfo" "$old_url"
+}
 
-    # 只修改锁子进程的信号处理，先完成提交或回滚，再返回中断状态。
-    trap 'interrupted=130' INT
-    trap 'interrupted=143' TERM
-    trap 'interrupted=129' HUP
+# sub use 只切换选中记录。sub update 还替换下载文件，且仅在更新当前订阅时重启。
+_sub_commit_profile() {
+    local name=$1 path=$2 current=$3 dl_file=${4:-}
+    local source=$2 stage profile_dir='' rc=0 failed=false interrupted=0
+    # 仅在持锁子进程的发布阶段延迟中断，先完成提交或回滚。
+    if [ "${_DIRECTORY_LOCK_PID:-}" = "$BASHPID" ]; then
+        trap 'interrupted=130' INT
+        trap 'interrupted=143' TERM
+        trap 'interrupted=129' HUP
+    fi
     stage=$(mktemp -d -- "${CLASH_PROFILES_META}.update.XXXXXX") || return 1
-    # 历史订阅可能位于其他挂载点。各自在目标文件旁暂存，发布和回滚均为同盘重命名。
-    profile=$(mktemp -d -- "$(dirname -- "$path")/.profile.update.XXXXXX") || {
-        rmdir -- "$stage"
-        return 1
-    }
-    if cp -p -- "$CLASH_PROFILES_META" "$stage/previous" &&
-        _sub_updated_metadata "$name" "$url" "$userinfo" "$old_url" >"$stage/next" &&
-        chmod 0600 -- "$stage/next" &&
-        { [ ! -e "$path" ] || cp -p -- "$path" "$profile/previous"; } &&
-        command mv -fT -- "$dl_file" "$profile/next"; then
-        if [ "$interrupted" -ne 0 ] || ! command mv -fT -- "$profile/next" "$path" ||
-            ! command mv -fT -- "$stage/next" "$CLASH_PROFILES_META"; then
-            _errorcat "无法更新订阅：$name"
-            rc=1
-        elif [ "$current" = "$name" ]; then
-            _sub_apply_profile "$name" "$path" || rc=$?
-        fi
-        # rc=2 时 BASE/runtime 已经更新，保留关联的链接和订阅文件。
-        if [ "$rc" -eq 1 ]; then
-            _sub_restore_update "$stage" "$profile" "$path" || return 1
-        fi
+    if [ -n "$dl_file" ]; then
+        # 历史订阅可能位于其他挂载点，下载文件在目标旁单独暂存。
+        profile_dir=$(mktemp -d -- "$(dirname -- "$path")/.profile.update.XXXXXX") || {
+            rmdir -- "$stage"
+            return 1
+        }
+        source=$profile_dir/next
+        _sub_updated_metadata "$name" "$5" "$6" "$7" >"$stage/meta" &&
+            command mv -fT -- "$dl_file" "$source" &&
+            _sub_prepare_file "$source" "$path" || rc=1
     else
+        PROFILE_NAME=$name "$BIN_YQ" -e '.use = strenv(PROFILE_NAME)' "$CLASH_PROFILES_META" >"$stage/meta" || rc=1
+    fi
+    if [ "$rc" -eq 0 ] && [ "$current" = "$name" ]; then
+        cat "$source" >"$stage/base" && _sub_prepare_file "$stage/base" "$CLASH_CONFIG_BASE" || rc=1
+    fi
+
+    if [ "$rc" -ne 0 ] || ! _sub_prepare_file "$stage/meta" "$CLASH_PROFILES_META"; then
         _errorcat "无法暂存订阅：$name"
         rc=1
+    else
+        if [ "$interrupted" -ne 0 ] ||
+            { [ -n "$profile_dir" ] && ! command mv -fT -- "$source" "$path"; } ||
+            ! command mv -fT -- "$stage/meta" "$CLASH_PROFILES_META" ||
+            { [ "$current" = "$name" ] && ! command mv -fT -- "$stage/base" "$CLASH_CONFIG_BASE"; }; then
+            _errorcat "无法写入订阅：$name"
+            rc=1
+        elif [ "$current" = "$name" ]; then
+            _merge_config_restart || rc=$?
+        fi
+        # rc=2 时 BASE/runtime 已经更新，保留关联的选中记录、链接和订阅文件。
+        if [ "$rc" -eq 1 ]; then
+            [ "$current" != "$name" ] || _sub_restore_file "$stage/base" "$CLASH_CONFIG_BASE" || failed=true
+            _sub_restore_file "$stage/meta" "$CLASH_PROFILES_META" || failed=true
+            [ -z "$profile_dir" ] || _sub_restore_file "$source" "$path" || failed=true
+            if [ "$failed" = true ]; then
+                _errorcat "订阅回滚失败，请检查备份：$stage $profile_dir"
+                return 1
+            fi
+            _errorcat "订阅 [$name] 未生效，已回滚"
+        fi
     fi
-    command rm -rf -- "$stage" "$profile"
+    command rm -rf -- "$stage" ${profile_dir:+"$profile_dir"}
     [ "$interrupted" -eq 0 ] || return "$interrupted"
     [ "$rc" -ne 1 ] || return 1
-    _logging_sub "✅ 订阅已更新：[$name]"
+    if [ -z "$dl_file" ]; then
+        _logging_sub "🔥 订阅已切换为：[$name]"
+    else
+        _logging_sub "✅ 订阅已更新：[$name]"
+    fi
     if [ "$current" = "$name" ]; then
         _sub_activation_result "$rc"
     else
