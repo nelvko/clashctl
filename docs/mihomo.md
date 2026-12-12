@@ -1,0 +1,100 @@
+# Mihomo 使用示例
+
+## 服务与 TUN
+
+只想让流量进入 TUN 时，执行 `clashctl tun on`。如果当前终端已经设置代理变量，再执行 `clashctl off` 清除它们。用 `clashctl tun` 查看 TUN 是否启用，用 `clashctl status` 查看内核和终端代理状态。进程数量和 `http_proxy` 的值都不能单独说明 TUN 是否工作。
+
+| 命令 | 对当前终端和内核的影响 |
+|---|---|
+| `clashctl on` | 必要时启动内核，设置当前终端的代理变量。 |
+| `clashctl off` | 清除当前终端的代理变量，保留内核和 TUN。 |
+| `clashctl start` | 按保存的配置启动内核，不设置终端代理变量。 |
+| `clashctl stop` | 停止内核，保留终端代理变量和保存的 TUN 设置。 |
+| `clashctl off --stop` | 同时清除当前终端代理变量、停止内核。 |
+| `clashctl tun off` | 关闭 TUN，切回普通代理服务。 |
+
+普通用户请在自己的登录会话中运行安装器。首次安装默认使用 `--service auto`。用户级 systemd 可用时，交互安装可选择服务，默认选 `systemd-user`。不可用时自动使用 `nohup`。已有安装沿用保存的服务类型。
+
+- `--service systemd-user` 需要可用的用户级 systemd。普通代理可随登录启动。启用 TUN 后，用户单元会跳过这份配置。系统重启后需要手动启动并授权特权进程，例如执行 `clashctl start`。
+- `--service nohup` 支持后台运行，不提供开机自启和异常自动重启。
+
+更新当前订阅会重新应用配置，保留 Mixin 里的 TUN 设置。默认面板尚未安装时，TUN 启动会跳过面板下载，首次运行 `clashctl ui` 时再安装。自定义面板来源仍由内核处理。
+
+## 编辑 Mixin
+
+以下示例使用 Mihomo v1.19.35 验证。执行 `clashctl mixin -e` 编辑持久配置，保存退出后会校验并重新应用。已有 `proxies`、`proxy-groups` 或 `rules` 等同名键时，把示例里的列表项并入现有的 `append` 或 `prepend`，每个键只保留一份。用 `clashctl mixin -r` 查看合并结果。
+
+两份示例都使用规则模式。仅需按域名分流时，请保留 `mode: rule`，并检查前面是否已有会先命中的规则。示例地址和凭据均为占位值。
+
+## 两跳代理
+
+假设希望先连接“接入节点”，再通过它连接“链式出口”，最后由出口访问目标网站。把 `dialer-proxy` 写到第二个节点上，让规则选择第二个节点。
+
+```yaml
+mode: rule
+proxies:
+  append:
+    - name: 接入节点
+      type: http
+      server: 127.0.0.1
+      port: 18080
+    - name: 链式出口
+      type: http
+      server: 127.0.0.1
+      port: 18081
+      dialer-proxy: 接入节点
+rules:
+  prepend:
+    - DOMAIN,chain.example,链式出口
+```
+
+上例假设两台 HTTP 代理都在本机。实际使用时，第一跳必须能访问第二跳的地址。若第一跳位于远程服务器，第二跳的 `127.0.0.1` 指向那台服务器。把 `chain.example` 换成目标域名，按实际节点填写协议、地址、端口及认证参数。
+
+已有接入节点时，可省略第一项，把 `dialer-proxy` 改为其名称，也可以填写一个手选组的名称。该组不能选回“链式出口”，否则会形成循环。用 `clashctl log` 确认请求命中了目标规则，再结合接入节点的连接记录核对第二跳。
+
+## 本地节点链接
+
+Mihomo 可以从本地 `file` 类型的代理提供者读取节点分享链接。适合把自建节点和现有订阅一起使用，无需把分享链接交给第三方转换器。
+
+先准备私有文件，用编辑器将链接一行一个写入。链接通常包含访问凭据，请勿放进公开仓库、截图或问题报告。
+
+```bash
+mkdir -p "$CLASHCTL_HOME/resources/proxies"
+touch "$CLASHCTL_HOME/resources/proxies/self.txt"
+chmod 600 "$CLASHCTL_HOME/resources/proxies/self.txt"
+vi "$CLASHCTL_HOME/resources/proxies/self.txt"
+```
+
+文件内容示例
+
+```text
+vless://a90b7868-bc9e-470c-8888-aed1aed1f22a@192.0.2.11:443?type=tcp&security=tls&sni=one.example#Example-VLESS
+hy2://demo-only@192.0.2.12:443?sni=two.example#Example-HY2
+```
+
+在 Mixin 中添加下面的配置。`path` 相对于内核的工作目录 `$CLASHCTL_HOME/resources`。示例把 `example.com` 交给“自建节点”组。
+
+```yaml
+mode: rule
+proxy-providers:
+  self:
+    type: file
+    path: ./proxies/self.txt
+proxy-groups:
+  append:
+    - name: 自建节点
+      type: select
+      use: [self]
+rules:
+  prepend:
+    - DOMAIN,example.com,自建节点
+```
+
+保存后查看并切换节点。替换示例链接后，请使用实际列出的节点名。
+
+```bash
+clashctl node ls "自建节点"
+clashctl node use "自建节点" "Example-HY2"
+```
+
+上例验证了链接解析和节点切换。实际连接取决于服务器、传输参数和证书。修改 `self.txt` 后可以用 `clashctl stop`、`clashctl start` 重新加载，期间代理会短暂中断。节点分享链接由 Mihomo 读取，`clashctl sub add` 仍用于订阅或配置文件。

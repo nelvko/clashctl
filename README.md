@@ -81,6 +81,7 @@ curl -fsSL "${GH_PROXY}https://raw.githubusercontent.com/nelvko/clashctl/HEAD/in
 ```
 
 - `GH_PROXY`：[GitHub 下载加速代理](https://gh-proxy.org/)，失效时可更换[其他可用地址](https://ghproxy.link/)。
+- 普通用户首次安装时，默认优先使用用户级 systemd，不可用时使用 nohup。可在安装参数后追加 `--service systemd-user` 或 `--service nohup`，详见[服务与 TUN](docs/mihomo.md#服务与-tun)。
 - 没有订阅？[click me](https://get.sushi3.cloud/#/home?code=aHno9F9G)
 
 ## 🚀 快速上手
@@ -164,6 +165,7 @@ bash "$CLASHCTL_HOME/uninstall.sh"
 
 ## 📖 文档
 
+- [终端代理与 TUN、两跳代理、本地 VLESS 和 Hysteria2 节点](docs/mihomo.md)
 - [Wiki](https://github.com/nelvko/clashctl/wiki)
 - [常见问题](https://github.com/nelvko/clashctl/wiki/FAQ)
 
