@@ -166,43 +166,28 @@ _fetch_latest_tag() {
 }
 
 _resolve_version() {
-    local varname=$1 repo=$2 tag local_version
-
+    local varname=$1 repo=$2 tag source='最新版本' default_var="DEFAULT_$1"
     if typeset -f _install_ui_output >/dev/null 2>&1; then
         _ui_info "查询 ${repo##*/} 最新版本"
     fi
-    # 版本来源优先级：最新版本查询 > 内置备用版本
-    if tag=$(_fetch_latest_tag "$repo"); then
-        printf -v "$varname" '%s' "$tag"
-        printf -v "${varname}_SOURCE" '%s' '最新版本'
-        if ! typeset -f _install_ui_output >/dev/null 2>&1 || [ "${_INSTALL_VERBOSE:-}" = 1 ]; then
-            _ui_detail "$repo" "$tag（最新版本）"
+    if ! tag=$(_fetch_latest_tag "$repo"); then
+        source='内置版本'
+        tag=${!default_var:-}
+        if [ -z "$tag" ]; then
+            _ui_error "无法解析依赖版本：$repo"
+            _ui_detail "原因" "没有可用的内置版本，且无法查询最新版本"
+            return 1
         fi
-        return 0
-    fi
-
-    case "$varname" in
-    VERSION_MIHOMO) local_version=$DEFAULT_VERSION_MIHOMO ;;
-    VERSION_YQ) local_version=$DEFAULT_VERSION_YQ ;;
-    VERSION_SUBCONVERTER) local_version=$DEFAULT_VERSION_SUBCONVERTER ;;
-    VERSION_UI) local_version=$DEFAULT_VERSION_UI ;;
-    esac
-    if [ -n "$local_version" ]; then
         if [ "${CLASHCTL_LATEST_VERSION_FALLBACK_WARNED:-0}" -eq 0 ]; then
             _ui_warn "无法查询部分组件的最新版本，改用内置版本"
             CLASHCTL_LATEST_VERSION_FALLBACK_WARNED=1
         fi
-        printf -v "$varname" '%s' "$local_version"
-        printf -v "${varname}_SOURCE" '%s' '内置版本'
-        if ! typeset -f _install_ui_output >/dev/null 2>&1 || [ "${_INSTALL_VERBOSE:-}" = 1 ]; then
-            _ui_detail "$repo" "$local_version（内置版本）"
-        fi
-        return 0
     fi
-
-    _ui_error "无法解析依赖版本：$repo"
-    _ui_detail "原因" "没有可用的内置版本，且无法查询最新版本"
-    return 1
+    printf -v "$varname" '%s' "$tag"
+    printf -v "${varname}_SOURCE" '%s' "$source"
+    if ! typeset -f _install_ui_output >/dev/null 2>&1 || [ "${_INSTALL_VERBOSE:-}" = 1 ]; then
+        _ui_detail "$repo" "$tag（$source）"
+    fi
 }
 
 _archive_is_valid() {
@@ -459,11 +444,9 @@ _download_archive() {
                     _ui_detail '建议' '请检查网络后重试，也可使用加速代理'
                 fi
             else
-                if [ -n "${GH_PROXY:-}" ]; then
-                    _ui_detail '建议' '延长单次下载时限，或更换加速代理'
-                else
-                    _ui_detail '建议' '延长单次下载时限，或使用加速代理'
-                fi
+                local proxy_action='使用加速代理'
+                [ -z "${GH_PROXY:-}" ] || proxy_action='更换加速代理'
+                _ui_detail '建议' "延长单次下载时限，或$proxy_action"
             fi
         else
             case "$download_rc" in
@@ -516,7 +499,6 @@ download_zip() {
         _ui_detail "要求" "必须是当前用户所有的真实目录，且组用户和其他用户不可写"
         return 1
     }
-    local url_clash url_mihomo url_yq url_subconverter
     local arch level=v1 mihomo_archive='' archive_rc=0
     arch=$(uname -m) || {
         _ui_error "无法检测系统架构"
@@ -553,78 +535,55 @@ download_zip() {
         esac
     done
 
-    local mihomo_tag=${VERSION_MIHOMO:-} yq_tag=${VERSION_YQ:-}
-    local subconverter_tag=${VERSION_SUBCONVERTER:-} ui_tag=${VERSION_UI:-}
-    mihomo_tag=${mihomo_tag##*-}
+    # 每列使用对应发布包的架构名。旧 Clash 和 Mihomo 的 ARM 版本不同。
+    local clash_arch mihomo_arch yq_arch sub_arch
     case "$arch" in
-    x86_64)
-        url_clash=https://github.com/nelvko/clashctl/releases/download/clash/clash-linux-amd64-2023.08.17.gz
-        url_mihomo=https://github.com/MetaCubeX/mihomo/releases/download/${mihomo_tag}/mihomo-linux-amd64-${level}-${mihomo_tag}.gz
-        url_yq=https://github.com/mikefarah/yq/releases/download/${yq_tag}/yq_linux_amd64.tar.gz
-        url_subconverter=https://github.com/${SUBCONVERTER_REPO}/releases/download/${subconverter_tag}/subconverter_linux64.tar.gz
-        ;;
-    *86*)
-        url_clash=https://github.com/nelvko/clashctl/releases/download/clash/clash-linux-386-2023.08.17.gz
-        url_mihomo=https://github.com/MetaCubeX/mihomo/releases/download/${mihomo_tag}/mihomo-linux-386-${mihomo_tag}.gz
-        url_yq=https://github.com/mikefarah/yq/releases/download/${yq_tag}/yq_linux_386.tar.gz
-        url_subconverter=https://github.com/${SUBCONVERTER_REPO}/releases/download/${subconverter_tag}/subconverter_linux32.tar.gz
-        ;;
-    armv*)
-        url_clash=https://github.com/nelvko/clashctl/releases/download/clash/clash-linux-armv5-2023.08.17.gz
-        url_mihomo=https://github.com/MetaCubeX/mihomo/releases/download/${mihomo_tag}/mihomo-linux-armv7-${mihomo_tag}.gz
-        url_yq=https://github.com/mikefarah/yq/releases/download/${yq_tag}/yq_linux_arm.tar.gz
-        url_subconverter=https://github.com/${SUBCONVERTER_REPO}/releases/download/${subconverter_tag}/subconverter_armv7.tar.gz
-        ;;
-    aarch64)
-        url_clash=https://github.com/nelvko/clashctl/releases/download/clash/clash-linux-arm64-2023.08.17.gz
-        url_mihomo=https://github.com/MetaCubeX/mihomo/releases/download/${mihomo_tag}/mihomo-linux-arm64-${mihomo_tag}.gz
-        url_yq=https://github.com/mikefarah/yq/releases/download/${yq_tag}/yq_linux_arm64.tar.gz
-        url_subconverter=https://github.com/${SUBCONVERTER_REPO}/releases/download/${subconverter_tag}/subconverter_aarch64.tar.gz
-        ;;
+    x86_64) clash_arch=amd64 mihomo_arch=amd64-$level yq_arch=amd64 sub_arch=linux64 ;;
+    *86*)   clash_arch=386   mihomo_arch=386          yq_arch=386   sub_arch=linux32 ;;
+    armv*)  clash_arch=armv5 mihomo_arch=armv7        yq_arch=arm   sub_arch=armv7 ;;
+    aarch64) clash_arch=arm64 mihomo_arch=arm64       yq_arch=arm64 sub_arch=aarch64 ;;
     *)
         _ui_error "不支持的系统架构：$arch"
         _ui_detail "缓存目录" "$ZIP_BASE_DIR"
         return 1
         ;;
     esac
-
-    # UI 为纯静态资源，与架构无关
-    local url_ui="https://github.com/Zephyruso/zashboard/releases/download/${ui_tag}/dist.zip"
-    local url target label version_token version_source_var
+    local url target label version_token version_source_var mihomo_tag
 
     for item in "$@"; do
         case $item in
         clash)
-            url=$url_clash
-            target="${ZIP_BASE_DIR}/$(basename -- "$url")"
+            url="https://github.com/nelvko/clashctl/releases/download/clash/clash-linux-${clash_arch}-2023.08.17.gz"
+            target="$ZIP_BASE_DIR/${url##*/}"
             label='clash 2023.08.17'
             ;;
         mihomo)
-            url=$url_mihomo
             ZIP_KERNEL_LOCAL=0
             if [ -n "$mihomo_archive" ]; then
                 target=$mihomo_archive
                 url="https://github.com/MetaCubeX/mihomo/releases/download/$VERSION_MIHOMO/${target##*/}"
                 ZIP_KERNEL_LOCAL=1
             else
-                target="${ZIP_BASE_DIR}/$(basename -- "$url")"
+                mihomo_tag=${VERSION_MIHOMO##*-}
+                url="https://github.com/MetaCubeX/mihomo/releases/download/$mihomo_tag/mihomo-linux-${mihomo_arch}-$mihomo_tag.gz"
+                target="$ZIP_BASE_DIR/${url##*/}"
             fi
             label="mihomo ${VERSION_MIHOMO}"
             ;;
         yq)
-            url=$url_yq
+            url="https://github.com/mikefarah/yq/releases/download/$VERSION_YQ/yq_linux_$yq_arch.tar.gz"
             version_token=$(_cache_token "$VERSION_YQ")
             target="${ZIP_BASE_DIR}/yq-${version_token}-${arch}.tar.gz"
             label="yq ${VERSION_YQ}"
             ;;
         subconverter)
-            url=$url_subconverter
+            url="https://github.com/$SUBCONVERTER_REPO/releases/download/$VERSION_SUBCONVERTER/subconverter_$sub_arch.tar.gz"
             version_token=$(_cache_token "$VERSION_SUBCONVERTER")
             target="${ZIP_BASE_DIR}/subconverter-${version_token}-${arch}.tar.gz"
             label="subconverter ${VERSION_SUBCONVERTER}"
             ;;
         ui)
-            url=$url_ui
+            url="https://github.com/Zephyruso/zashboard/releases/download/$VERSION_UI/dist.zip"
             version_token=$(_cache_token "$VERSION_UI")
             target="${ZIP_BASE_DIR}/dist-${version_token}.zip"
             label="zashboard ${VERSION_UI}"
