@@ -71,7 +71,7 @@ _node_api_base() {
     addr=$("$BIN_YQ" '.external-controller // ""' "$CLASH_CONFIG_RUNTIME") || return 1
     host=${addr%:*}
     port=${addr##*:}
-    [[ $addr == *:* && $port =~ ^[0-9]{1,5}$ ]] && ((10#$port > 0 && 10#$port <= 65535)) || return 1
+    [[ $addr == *:* ]] && _valid_port "$port" || return 1
     case $host in
     '' | 0.0.0.0 | localhost) host=127.0.0.1 ;;
     '[::]' | '[::1]') host='[::1]' ;;
@@ -96,22 +96,6 @@ _node_curl() {
     [ -n "$secret" ] && auth=(-H "Authorization: Bearer $secret")
     curl -q -s --noproxy '*' --max-time "${CLASHCTL_API_TIMEOUT:-10}" \
         -X "$method" "${auth[@]}" "${base}${path}" "$@"
-}
-
-# 路径段 URL 编码（组/节点名常含空格、中文、emoji）；LC_ALL=C 按字节百分号编码
-_node_urlencode() {
-    local LC_ALL=C s=$1 out='' c i
-    for ((i = 0; i < ${#s}; i++)); do
-        c=${s:i:1}
-        case $c in
-        [a-zA-Z0-9._~-]) out+=$c ;;
-        *)
-            printf -v c '%%%02X' "'$c"
-            out+=$c
-            ;;
-        esac
-    done
-    printf '%s' "$out"
 }
 
 _node_require_arg() {
@@ -201,21 +185,21 @@ _node_classify() {
 # 某组的成员节点列表（每行一个）
 _node_members() {
     local enc
-    enc=$(_node_urlencode "$1")
+    enc=$(_urlencode "$1")
     _node_curl GET "/proxies/$enc" | "$BIN_YQ" -p json '.all // [] | .[]' 2>/dev/null
 }
 
 # 一次拉取某组详情 JSON（供需同时读取 now 与 members 的场景本地复用，省一次 HTTP）
 _node_group_json() {
     local enc
-    enc=$(_node_urlencode "$1")
+    enc=$(_urlencode "$1")
     _node_curl GET "/proxies/$enc"
 }
 
 # 某组当前选中节点
 _node_now() {
     local enc
-    enc=$(_node_urlencode "$1")
+    enc=$(_urlencode "$1")
     _node_curl GET "/proxies/$enc" | "$BIN_YQ" -p json '.now // ""' 2>/dev/null
 }
 
@@ -226,7 +210,7 @@ _node_now() {
 # PUT /proxies/:group  body {"name":"<member>"}；204=成功 400=不可切换 404=组不存在
 _node_apply() {
     local group=$1 member=$2 enc body code rc
-    enc=$(_node_urlencode "$group")
+    enc=$(_urlencode "$group")
     body=$(NODE=$member "$BIN_YQ" -n -o=json '{"name": strenv(NODE)}') # 安全构造 JSON，免手动转义
     code=$(_node_curl PUT "/proxies/$enc" \
         -H 'Content-Type: application/json' --data-binary "$body" \
@@ -920,10 +904,10 @@ _node_delay_primary() {
 
 _node_delay_one() {
     local name=$1 qs=$2 provider=${3:-} enc endpoint resp code delay
-    enc=$(_node_urlencode "$name")
+    enc=$(_urlencode "$name")
     endpoint="/proxies/$enc/delay"
     if [ -n "$provider" ]; then
-        endpoint="/providers/proxies/$(_node_urlencode "$provider")/$enc/healthcheck"
+        endpoint="/providers/proxies/$(_urlencode "$provider")/$enc/healthcheck"
     fi
     resp=$(_node_curl GET "$endpoint?$qs" -w $'\n%{http_code}') || {
         _errorcat '节点测速请求失败，请检查内核控制器'
@@ -951,7 +935,7 @@ _node_delay_member_rows() {
     shift 2
     local members=("$@") name
     local qs concurrency active=0
-    qs="timeout=${timeout}&url=$(_node_urlencode "$url")"
+    qs="timeout=${timeout}&url=$(_urlencode "$url")"
     concurrency=${CLASHCTL_NODE_DELAY_CONCURRENCY:-8}
     [[ "$concurrency" =~ ^[0-9]+$ ]] || concurrency=8
     ((concurrency < 1)) && concurrency=1
@@ -974,8 +958,8 @@ _node_delay_rows() {
     shift 3
     local members=("$@")
     local enc qs resp code body name delay
-    enc=$(_node_urlencode "$group")
-    qs="timeout=${timeout}&url=$(_node_urlencode "$url")"
+    enc=$(_urlencode "$group")
+    qs="timeout=${timeout}&url=$(_urlencode "$url")"
     resp=$(_node_curl GET "/group/$enc/delay?$qs" -w $'\n%{http_code}')
     code=${resp##*$'\n'}
     body=${resp%$'\n'*}
@@ -1014,8 +998,8 @@ _node_delay_fallback() {
 _node_delay_group() {
     local group=$1 url=$2 timeout=$3
     local enc qs resp code body
-    enc=$(_node_urlencode "$group")
-    qs="timeout=${timeout}&url=$(_node_urlencode "$url")"
+    enc=$(_urlencode "$group")
+    qs="timeout=${timeout}&url=$(_urlencode "$url")"
 
     _ui_emit_fd 1 step "正在测速策略组 [$group]（可能需要数秒）..."
     resp=$(_node_curl GET "/group/$enc/delay?$qs" -w $'\n%{http_code}')
@@ -1160,7 +1144,7 @@ EOF
     fi
     _ui_emit_fd 1 step "正在测速节点 [$target]..."
     local row
-    row=$(_node_delay_one "$target" "timeout=${timeout}&url=$(_node_urlencode "$url")" "$provider") || return 1
+    row=$(_node_delay_one "$target" "timeout=${timeout}&url=$(_urlencode "$url")" "$provider") || return 1
     _node_print_delays <<<"$row"
 }
 

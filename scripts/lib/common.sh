@@ -96,30 +96,43 @@ _read_subscription_url() {
     printf -v "$1" '%s' "$_subscription_input"
 }
 
+# 按 UTF-8 字节编码控制器路径、代理认证和面板名称。
+_urlencode() {
+    local LC_ALL=C value=$1 encoded='' character code index
+    for ((index = 0; index < ${#value}; index++)); do
+        character=${value: index:1}
+        case $character in
+        [a-zA-Z0-9._~-]) encoded+=$character ;;
+        *)
+            printf -v code '%%%02X' "'$character"
+            encoded+=$code
+            ;;
+        esac
+    done
+    printf '%s' "$encoded"
+}
+
+_valid_port() {
+    [[ $1 =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535))
+}
+
 _is_port_used() {
-    local port=${1:-} sockets
-    [[ $port =~ ^[0-9]+$ ]] && [ "${#port}" -le 5 ] &&
-        ((10#$port >= 1 && 10#$port <= 65535)) || return 1
+    local port=${1:-} sockets field
+    _valid_port "$port" || return 1
     port=$((10#$port))
 
+    # 本地地址在 ss 输出的第 5 列、netstat 输出的第 4 列。
     if command -v ss >/dev/null 2>&1 &&
         sockets=$(ss -H -lntu "sport = :$port" 2>/dev/null); then
-        awk -v expected="$port" '
-            {
-                local_addr = $5
-                sub(/^.*:/, "", local_addr)
-                if (local_addr == expected) found = 1
-            }
-            END { exit(found ? 0 : 1) }
-        ' <<<"$sockets"
-        return
+        field=5
+    else
+        command -v netstat >/dev/null 2>&1 || return 1
+        sockets=$(netstat -lntu 2>/dev/null) || return 1
+        field=4
     fi
-
-    command -v netstat >/dev/null 2>&1 || return 1
-    sockets=$(netstat -lntu 2>/dev/null) || return 1
-    awk -v expected="$port" '
+    awk -v expected="$port" -v field="$field" '
         {
-            local_addr = $4
+            local_addr = $field
             sub(/^.*:/, "", local_addr)
             if (local_addr == expected) found = 1
         }
@@ -243,33 +256,12 @@ _install_ui_ok() { _install_ui_emit_fd 2 ok "$*"; }
 _install_ui_warn() { _install_ui_emit_fd 2 warn "$*"; }
 _install_ui_error() { _install_ui_emit_fd 2 error "$*"; }
 
-_ui_emit() {
-    _ui_emit_fd 2 "$@"
-}
-
-_ui_step() {
-    _ui_emit step "$*"
-}
-
-_ui_info() {
-    _ui_emit info "$*"
-}
-
-_ui_ok() {
-    _ui_emit ok "$*"
-}
-
-_ui_warn() {
-    _ui_emit warn "$*"
-}
-
-_ui_error() {
-    _ui_emit error "$*"
-}
-
-_ui_ok_out() {
-    _ui_emit_fd 1 ok "$*"
-}
+_ui_step() { _ui_emit_fd 2 step "$*"; }
+_ui_info() { _ui_emit_fd 2 info "$*"; }
+_ui_ok() { _ui_emit_fd 2 ok "$*"; }
+_ui_warn() { _ui_emit_fd 2 warn "$*"; }
+_ui_error() { _ui_emit_fd 2 error "$*"; }
+_ui_ok_out() { _ui_emit_fd 1 ok "$*"; }
 
 _ui_fail() {
     _ui_emit_fd 2 fail "$*"
@@ -374,41 +366,26 @@ _set_env() {
     local key=$1
     local value=$2
     local env_path="${CLASHCTL_ENV_PATH:-${CLASHCTL_HOME}/.env}"
-    local quoted tmp line found=0
+    local quoted tmp line content='' found=0
 
     [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1
     printf -v quoted '%q' "$value"
-    tmp=$(mktemp "${env_path}.tmp.XXXXXX") || return 1
-    chmod 0600 "$tmp" || {
-        command rm -f -- "$tmp"
-        return 1
-    }
     if [ -f "$env_path" ]; then
         while IFS= read -r line || [ -n "$line" ]; do
             case $line in
-            "$key="*)
-                printf '%s=%s\n' "$key" "$quoted" >>"$tmp" || {
-                    command rm -f -- "$tmp"
-                    return 1
-                }
-                found=1
-                ;;
-            *)
-                printf '%s\n' "$line" >>"$tmp" || {
-                    command rm -f -- "$tmp"
-                    return 1
-                }
-                ;;
+            "$key="*) content+="$key=$quoted"$'\n' found=1 ;;
+            *) content+="$line"$'\n' ;;
             esac
-        done <"$env_path"
+        done <"$env_path" || return 1
     fi
-    if [ "$found" -eq 0 ]; then
-        printf '%s=%s\n' "$key" "$quoted" >>"$tmp" || {
-            command rm -f -- "$tmp"
-            return 1
-        }
+    [ "$found" -eq 1 ] || content+="$key=$quoted"$'\n'
+    # 整份内容一次写入临时文件，失败时只需回滚一次。
+    tmp=$(mktemp "${env_path}.tmp.XXXXXX") || return 1
+    if ! chmod 0600 "$tmp" || ! printf '%s' "$content" >"$tmp" ||
+        ! /bin/mv -fT -- "$tmp" "$env_path"; then
+        command rm -f -- "$tmp"
+        return 1
     fi
-    /bin/mv -f -- "$tmp" "$env_path"
 }
 
 detect_rc() {

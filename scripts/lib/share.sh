@@ -21,8 +21,9 @@ _sub_share_config() {
     if [ "$kind" = vless ]; then
         [[ $auth =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] && [ -n "$port" ] || return 1
     fi
-    port=$((10#${port:-443}))
-    ((port > 0 && port <= 65535)) || return 1
+    port=${port:-443}
+    _valid_port "$port" || return 1
+    port=$((10#$port))
     local -a parts=()
     local -A seen=()
     IFS='&' read -r -a parts <<<"$query"

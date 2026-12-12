@@ -20,24 +20,8 @@ _get_bind_addr() {
 _resolve_proxy_port() {
   local port=${1:-0}
   [ "$port" != 0 ] || port=${2:-0}
-  [[ $port =~ ^[0-9]+$ ]] && [ "${#port}" -le 5 ] || return 1
-  ((10#$port > 0 && 10#$port <= 65535)) || return 1
+  _valid_port "$port" || return 1
   printf '%d\n' "$((10#$port))"
-}
-
-_proxy_urlencode() {
-  local LC_ALL=C value=$1 encoded='' character code index
-  for ((index = 0; index < ${#value}; index++)); do
-    character=${value: index:1}
-    case $character in
-    [a-zA-Z0-9._~-]) encoded+=$character ;;
-    *)
-      printf -v code '%%%02X' "'$character"
-      encoded+=$code
-      ;;
-    esac
-  done
-  printf '%s' "$encoded"
 }
 
 _proxy_auth_prefix() {
@@ -48,11 +32,11 @@ _proxy_auth_prefix() {
   auth=${auth%.}
   [ -n "$auth" ] || return 0
   if [[ $auth == *:* ]]; then
-    _proxy_urlencode "${auth%%:*}"
+    _urlencode "${auth%%:*}"
     printf ':'
     auth=${auth#*:}
   fi
-  _proxy_urlencode "$auth"
+  _urlencode "$auth"
   printf '@'
 }
 
@@ -257,7 +241,7 @@ _ui_safe_dir() {
 _ui_route() {
   local name
   [ -n "$1" ] || { printf /ui; return; }
-  name=$(_proxy_urlencode "${1%/}")
+  name=$(_urlencode "${1%/}")
   printf '/ui/%s/' "${name//%2F//}"
 }
 
