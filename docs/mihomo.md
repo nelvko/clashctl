@@ -11,7 +11,7 @@
 | `clashctl start` | 按保存的配置启动内核，不设置终端代理变量。 |
 | `clashctl stop` | 停止内核，保留终端代理变量和保存的 TUN 设置。 |
 | `clashctl off --stop` | 同时清除当前终端代理变量、停止内核。 |
-| `clashctl tun off` | 关闭 TUN，切回普通代理服务。 |
+| `clashctl tun off` | 清除保存的 TUN 设置。已运行的服务切回普通代理，已停机的系统服务与 nohup 保持停止。 |
 
 普通用户请在自己的登录会话中运行安装器。首次安装默认使用 `--service auto`。用户级 systemd 可用时，交互安装可选择服务，默认选 `systemd-user`。不可用时自动使用 `nohup`。已有安装沿用保存的服务类型。
 
@@ -21,6 +21,16 @@
 更新当前订阅会重新应用配置，保留 Mixin 里的 TUN 设置。开启 TUN 时，尚未安装的面板延迟到首次运行 `clashctl ui` 再下载，避免网络阻塞干扰内核退出和路由清理。
 
 自定义面板请在 Mixin 中设置 `external-ui` 和 `external-ui-url`。使用可信的 HTTP(S) 来源，归档应为 ZIP 或 tar.gz，根目录或唯一一层子目录中应包含 `index.html`。安装目录位于 `resources` 下，不能经过符号链接。指定 `external-ui-name` 时会在其下使用同名子目录。安装只填充空目录，下载失败可重试。
+
+### NAS 开启 TUN 后无法远程管理
+
+先保留本地控制台或带外管理入口。登录后执行 `clashctl tun off`，即使先前已经执行了 `clashctl stop`，也要清除持久设置。检查 `ip -6 rule` 和 `ip -6 route get <客户端的 IPv6 地址>`。若回程显示 `unreachable`，单独开放防火墙端口无法恢复连接。
+
+系统级 systemd 服务会等待 `network-online.target`。只有启用网络管理器对应的 wait-online 服务，系统才能按其配置等待地址就绪。Mihomo 启动 TUN 时，如果系统允许新网卡使用 IPv6，clashctl 还会避免因地址尚未分配而提前关闭 IPv6 支持。
+
+- 依赖 IPv6 管理时，先检查订阅中的 `ipv6`。需要双栈时在 Mixin 顶层设置 `ipv6: true`。在可识别的 IPv6 SSH 会话中，如果启用了 TUN 自动路由、严格路由且显式关闭 IPv6，clashctl 会拒绝应用配置。
+- 如果管理地址固定但分配较晚，把 **NAS 自己的管理地址** 加到已有的 `tun.route-exclude-address` 列表，例如 `- 2001:db8:1::1/128`。替换为真实地址，每个地址单独一项。地址动态变化时可测试 `tun.auto-redirect: false`，并复核容器和转发流量。
+- 保存后从另一台机器新建 SSH 连接并访问管理页。重启后再次检查。上述设置不会向 UFW 添加放行规则。
 
 ## 编辑 Mixin
 

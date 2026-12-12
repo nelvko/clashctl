@@ -29,6 +29,11 @@ rm "$WORK_DIR/unit.service"
 install_service || fail 'service installation failed'
 # shellcheck disable=SC2031  # BIN_KERNEL 由上面的 common.sh 在当前 shell 中初始化。
 grep -Fq "ExecStart=$BIN_KERNEL" "$WORK_DIR/unit.service" || fail 'service executable path is wrong'
+grep -Fqx 'Wants=network-online.target' "$WORK_DIR/unit.service" &&
+    grep -Eq '^After=.*network-online\.target' "$WORK_DIR/unit.service" || fail 'service runs before network readiness'
+grep -Fq 'SKIP_SYSTEM_IPV6_CHECK=true' "$WORK_DIR/unit.service" || fail 'missing boot-time TUN IPv6 check'
+grep -Fq 'EnvironmentFile=-/run/clashctl-%N/tun.env' "$WORK_DIR/unit.service" || fail 'missing private TUN environment file'
+grep -Fq '/proc/sys/net/ipv6/conf/default/disable_ipv6' "$WORK_DIR/unit.service" || fail 'disabled IPv6 was not checked'
 [ ! -f "$WORK_DIR/enabled" ] || fail 'service was enabled before configuration'
 service_enable
 touch "$WORK_DIR/active"

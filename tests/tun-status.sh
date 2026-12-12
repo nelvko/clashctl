@@ -89,4 +89,84 @@ for shell in bash zsh fish; do
     esac
     "$shell" "${args[@]}" "$probe" >/dev/null || fail "$shell status entry failed"
 done
+
+# 内核已经停止，不能因为网卡不在而保留下次启动的 TUN 配置。
+(
+    probes=0
+    tunstatus() { probes=$((probes+1)); [ "$probes" -ge 3 ]; }
+    _tun_check_device_available() { :; }
+    _tun_prepare_start() { :; }
+    service_sudo_start() { :; }
+    service_sudo_stop() { fail 'restarted TUN while the controller was still coming up'; }
+    sleep() { :; }
+    "$BIN_YQ" -i '.tun.auto-redirect = true' "$CLASH_CONFIG_MIXIN"
+    tunon >/dev/null || fail 'transient readiness failure was fatal'
+    "$BIN_YQ" -e '.tun.auto-redirect == true' "$CLASH_CONFIG_MIXIN" >/dev/null || fail 'transient delay disabled auto-redirect'
+)
+(
+    rm -f "$CLASHCTL_HOME/owned" "$CLASHCTL_HOME/device"
+    printf 'tun: {enable: false, strict-route: true}\nipv6: false\n' >"$CLASH_CONFIG_MIXIN"
+    cp "$CLASH_CONFIG_MIXIN" "$CLASH_CONFIG_RUNTIME"
+    . "$REPO_DIR/scripts/lib/config.sh"
+    _valid_config() { :; }
+    export SSH_CONNECTION='2001:db8::1 55555 2001:db8::2 22'
+    clashctl tun on >"$WORK_DIR/output" 2>&1 && fail 'unsafe IPv6 SSH activation succeeded'
+    grep -q 'IPv6 SSH' "$WORK_DIR/output" || fail 'missing IPv6 SSH warning'
+    [ ! -e "$CLASHCTL_HOME/calls" ] || fail 'IPv6 SSH guard stopped the service'
+    for file in "$CLASH_CONFIG_MIXIN" "$CLASH_CONFIG_RUNTIME"; do
+        "$BIN_YQ" -e '.tun.enable == false' "$file" >/dev/null || fail 'rejected TUN config persisted'
+    done
+    "$BIN_YQ" -i '.tun.enable = true' "$CLASH_CONFIG_MIXIN"
+    if _merge_config >"$WORK_DIR/output" 2>&1; then fail 'update bypassed IPv6 SSH protection'; fi
+    "$BIN_YQ" -e '.tun.enable == false' "$CLASH_CONFIG_RUNTIME" >/dev/null || fail 'unsafe runtime published'
+    SSH_CONNECTION='192.0.2.1 55555 192.0.2.2 22' _merge_config || fail 'IPv4 SSH was blocked'
+    "$BIN_YQ" -e '.ipv6 == false' "$CLASH_CONFIG_RUNTIME" >/dev/null || fail 'explicit IPv6 setting lost'
+    "$BIN_YQ" -i '.tun.auto-route = false' "$CLASH_CONFIG_MIXIN"
+    _merge_config || fail 'manual routing was blocked'
+    "$BIN_YQ" -i '.tun.auto-route = true | .ipv6 = true | .tun.inet6-address = []' "$CLASH_CONFIG_MIXIN"
+    if _merge_config >"$WORK_DIR/output" 2>&1; then fail 'empty TUN IPv6 prefix bypassed SSH protection'; fi
+    "$BIN_YQ" -i '.tun.strict-route = false' "$CLASH_CONFIG_MIXIN"
+    _merge_config || fail 'non-strict TUN was blocked'
+)
+(
+    . "$REPO_DIR/scripts/lib/config.sh"
+    _valid_config() { :; }
+    unset SSH_CLIENT SSH_CONNECTION
+    printf 'tun: {enable: false}\n' >"$CLASH_CONFIG_MIXIN"
+    cp "$CLASH_CONFIG_MIXIN" "$CLASH_CONFIG_RUNTIME"
+    cp "$CLASH_CONFIG_RUNTIME" "$WORK_DIR/saved"
+    service_stop() {
+        cmp -s "$CLASH_CONFIG_RUNTIME" "$WORK_DIR/saved" || touch "$WORK_DIR/premature"
+        printf 'mixed-port: 8999\n' >>"$CLASH_CONFIG_MIXIN"
+    }
+    if _tun_prepare_start >"$WORK_DIR/output" 2>&1; then fail 'overwrote simultaneous Mixin edit'; fi
+    [ ! -e "$WORK_DIR/premature" ] || fail 'published TUN runtime before service stopped'
+    grep -q '8999' "$CLASH_CONFIG_MIXIN" || fail 'lost concurrent edit'
+    service_stop() { kill -TERM "$BASHPID"; }
+    if _tun_prepare_start >"$WORK_DIR/output" 2>&1; then fail 'interrupted prepare succeeded'; fi
+    cmp -s "$CLASH_CONFIG_RUNTIME" "$WORK_DIR/saved" || fail 'interruption left TUN runtime enabled'
+    service_stop() { :; }
+    _publish_runtime_config() { return 1; }
+    cp "$CLASH_CONFIG_MIXIN" "$WORK_DIR/saved-mixin"
+    if _tun_prepare_start >"$WORK_DIR/output" 2>&1; then fail 'publication failure was ignored'; fi
+    cmp -s "$CLASH_CONFIG_MIXIN" "$WORK_DIR/saved-mixin" || fail 'failed runtime publication changed Mixin'
+)
+rm -f "$CLASHCTL_HOME/running" "$CLASHCTL_HOME/owned"
+service_start() { printf 'start\n' >>"$CLASHCTL_HOME/calls"; return 1; }
+service_sudo_stop() { printf 'sudo-stop\n' >>"$CLASHCTL_HOME/calls"; return 1; }
+_merge_config() { cp "$CLASH_CONFIG_MIXIN" "$CLASH_CONFIG_RUNTIME"; }
+detect_service_manager() { service_manager=$backend; }
+for backend in systemd nohup; do
+    printf 'tun: {enable: true, device: ct-test}\n' >"$CLASH_CONFIG_MIXIN"
+    cp "$CLASH_CONFIG_MIXIN" "$CLASH_CONFIG_RUNTIME"
+    clashctl tun off >"$WORK_DIR/output" 2>&1 || fail "$backend could not clear saved TUN"
+    for saved in "$CLASH_CONFIG_MIXIN" "$CLASH_CONFIG_RUNTIME"; do
+        "$BIN_YQ" -e '.tun.enable == false and .tun.device == "ct-test"' "$saved" >/dev/null ||
+            fail "$backend left TUN enabled in $saved"
+    done
+    "$BIN_YQ" -i '.tun.enable = true' "$CLASH_CONFIG_MIXIN"
+    clashctl tun off >"$WORK_DIR/output" 2>&1 || fail "$backend could not clear pending TUN"
+    "$BIN_YQ" -e '.tun.enable == false' "$CLASH_CONFIG_MIXIN" >/dev/null || fail "$backend left pending TUN enabled"
+    [ ! -e "$CLASHCTL_HOME/calls" ] || fail "$backend changed a stopped service"
+done
 printf 'tun-status: ok\n'

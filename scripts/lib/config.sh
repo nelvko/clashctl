@@ -304,10 +304,35 @@ _publish_runtime_config() (
   fi
 )
 
+# 提交前复核源文件。调用方只在这段短操作中忽略中断信号。
+_publish_mixin_change() {
+  local stage=$1
+  if [ -L "$CLASH_CONFIG_MIXIN" ] || ! cmp -s -- "$stage/before" "$CLASH_CONFIG_MIXIN"; then
+    _errorcat 'Mixin 已被其他操作修改，请检查配置后重试'
+    return 1
+  fi
+  command mv -fT -- "$stage/mixin" "$CLASH_CONFIG_MIXIN" || return 1
+  if ! _publish_runtime_config "$stage/runtime"; then
+    command mv -fT -- "$stage/before" "$CLASH_CONFIG_MIXIN" || {
+      _errorcat "无法恢复原 Mixin，备份保留在 $stage/before"
+      return 2
+    }
+    return 1
+  fi
+}
+
 _merge_config() {
-  _require_base_config || return 1
-  local candidate rc=0
+  local candidate
   candidate=$(mktemp "${CLASH_CONFIG_RUNTIME}.XXXXXX") || return 1
+  if ! _prepare_runtime_config "$candidate" || ! _publish_runtime_config "$candidate"; then
+    command rm -f -- "$candidate"
+    return 1
+  fi
+}
+
+_prepare_runtime_config() {
+  local candidate=$1 rc=0
+  _require_base_config || return 1
   if [ -s "$CLASH_CONFIG_BASE" ]; then
     _build_runtime_config "$CLASH_CONFIG_BASE" >"$candidate" || rc=$?
   else
@@ -315,17 +340,19 @@ _merge_config() {
     _build_runtime_config <(printf 'mode: direct\n') >"$candidate" || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
-    command rm -f -- "$candidate"
     _errorcat '配置合并失败：请检查主配置与 Mixin'
     return 1
   fi
   if ! _valid_config "$candidate"; then
-    command rm -f -- "$candidate"
     _errorcat '验证失败：请检查 Mixin 配置'
     return 1
   fi
-  if ! _publish_runtime_config "$candidate"; then
-    command rm -f -- "$candidate"
+  # IPv6 SSH 不能依赖防火墙放行来绕过严格路由的 unreachable 规则。
+  local ssh_peer=${SSH_CONNECTION:-${SSH_CLIENT:-}}
+  if [[ ${ssh_peer%% *} == *:* ]] && [ "${CLASHCTL_KERNEL:-mihomo}" = mihomo ] &&
+      "$BIN_YQ" -e '.tun.enable == true and .tun.auto-route != false and .tun.strict-route == true and
+        (.ipv6 == false or ((.tun | has("inet6-address")) and (.tun.inet6-address | length) == 0))' "$candidate" &>/dev/null; then
+    _errorcat '严格路由下禁用 IPv6 会切断当前 IPv6 SSH 连接，未应用配置。请检查 ipv6 和 tun.inet6-address，或从本地控制台操作'
     return 1
   fi
 }

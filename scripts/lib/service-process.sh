@@ -409,8 +409,17 @@ _service_privileged_start_command_at() {
     return "$rc"
 }
 
+_service_tun_ipv6() {
+    # 新网卡继承 default。系统禁用 IPv6 时不能强制内核分配 IPv6 地址。
+    [ "$1" = mihomo ] && [ -z "${SKIP_SYSTEM_IPV6_CHECK:-}" ] &&
+        grep -qsx 0 /proc/sys/net/ipv6/conf/default/disable_ipv6
+}
+
 _service_privileged_start_at() {
     local runtime_dir=$1 owner_uid=$2 kernel=$3 bin=$4 resources=$5 config=$6
+    if _service_tun_ipv6 "$kernel"; then
+        local -x SKIP_SYSTEM_IPV6_CHECK=true
+    fi
     _service_privileged_start_command_at \
         "$runtime_dir" "$owner_uid" "$kernel" "$bin" \
         "$bin" -d "$resources" -f "$config"

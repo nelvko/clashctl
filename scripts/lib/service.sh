@@ -221,6 +221,9 @@ _service_nohup_start_locked() {    local pid expected_argv
     (
         trap - INT TERM HUP
         operation_lock_release || exit 1
+        if _service_tun_ipv6 "$CLASHCTL_KERNEL" && declare -F _is_tun_enabled >/dev/null && _is_tun_enabled; then
+            export SKIP_SYSTEM_IPV6_CHECK=true
+        fi
         exec nohup "$BIN_KERNEL" -d "$CLASH_RESOURCES_DIR" -f "$CLASH_CONFIG_RUNTIME"
     ) </dev/null >"$service_log_path" 2>&1 9>&- &
     pid=$!
