@@ -2,20 +2,17 @@
 # 本地 Git 源模拟网络，执行实际管道入口、初始化和更新流程。
 # shellcheck disable=SC2119  # 测试无参数的更新入口
 set -euo pipefail
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 interrupt_shell_launcher_pid='' interrupt_shell_main_pid=''
 profile_writer_pid='' profile_watcher_pid=''
-cleanup() {
+cleanup_hook() {
     [ -z "$interrupt_shell_main_pid" ] || kill "$interrupt_shell_main_pid" 2>/dev/null || true
     [ -z "$interrupt_shell_launcher_pid" ] || kill "$interrupt_shell_launcher_pid" 2>/dev/null || true
     [ -z "$profile_writer_pid" ] || kill "$profile_writer_pid" 2>/dev/null || true
     [ -z "$profile_watcher_pid" ] || kill "$profile_watcher_pid" 2>/dev/null || true
     wait 2>/dev/null || true
-    rm -rf -- "$WORK_DIR"
 }
-trap cleanup EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 saved_options() {
     bash -c '. "$1/.env"; printf "%s|%s|%s" "$CLASHCTL_KERNEL" "$CLASHCTL_UPDATE_BRANCH" "$GH_PROXY"' _ "$1"
 }
@@ -1247,64 +1244,26 @@ grep -q '^CLASHCTL_UPDATE_BRANCH=iu$' "$WORK_DIR/iu/.env" || fail 'pipeline did 
 
 # 控制终端与脚本 stdin 分离：交互输入和显式订阅共用 PTY 驱动。
 # 继承前面设置的 Git 桩，将源码请求重定向到本地 fixture。
-TEST_REPO="$REPO_DIR" TEST_WORK="$WORK_DIR" python3 - <<'PTY'
-import errno, os, pty, select, signal, time
+TEST_REPO="$REPO_DIR" TEST_WORK="$WORK_DIR" python3 -B - "$TEST_DIR/lib" <<'PTY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from terminal import run
 work = os.environ["TEST_WORK"]
 prompt = "订阅链接（回车跳过）: ".encode()
 
 def install_in_terminal(name, args=(), subscription=None):
     home = work + "/" + name
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.environ.pop("CI", None)
-        os.environ["CLASHCTL_HOME"] = home
-        os.environ["CLASHCTL_UPDATE_BRANCH"] = "master"
-        os.environ["TERM"] = "xterm-256color"
-        os.environ["INPUTRC"] = "/dev/null"
-        os.execvp("bash", ["bash", "-c",
-                  'cat "$TEST_REPO/install.sh" | bash -s -- "$@"',
-                  "terminal-install", *args])
-    output, sent, status = b"", False, None
-    try:
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            ready, _, _ = select.select([fd], [], [], 0.1)
-            if ready:
-                try:
-                    chunk = os.read(fd, 65536)
-                except OSError as exc:
-                    if exc.errno != errno.EIO:
-                        raise
-                    break
-                if not chunk:
-                    break
-                output += chunk
-                if subscription is not None and not sent and prompt in output:
-                    data = subscription if isinstance(subscription, bytes) else subscription.encode() + b"\n"
-                    os.write(fd, data)
-                    sent = True
-            child, child_status = os.waitpid(pid, os.WNOHANG)
-            if child:
-                status = child_status
-                break
-        # PTY 关闭可能早于子进程可回收；仍受同一个截止时间约束。
-        while status is None and time.monotonic() < deadline:
-            child, child_status = os.waitpid(pid, os.WNOHANG)
-            if child:
-                status = child_status
-                break
-            time.sleep(0.01)
-        assert status is not None, "TTY installation timed out: " + output.decode(errors="replace")
-        assert os.waitstatus_to_exitcode(status) == 0, output.decode(errors="replace")
-        return home, output, sent
-    finally:
-        if status is None:
-            try:
-                os.kill(pid, signal.SIGKILL)
-                os.waitpid(pid, 0)
-            except ProcessLookupError:
-                pass
-        os.close(fd)
+    env = dict(os.environ, CLASHCTL_HOME=home, CLASHCTL_UPDATE_BRANCH="master",
+               TERM="xterm-256color", INPUTRC="/dev/null")
+    env.pop("CI", None)
+    replies = []
+    if subscription is not None:
+        data = subscription if isinstance(subscription, bytes) else subscription.encode() + b"\n"
+        replies.append((prompt, data))
+    rc, output = run(["bash", "-c", 'cat "$TEST_REPO/install.sh" | bash -s -- "$@"',
+                      "terminal-install", *args], env=env, replies=replies, timeout=20)
+    assert rc == 0, output.decode(errors="replace")
+    return home, output, bool(replies) and prompt in output
 
 home, output, sent = install_in_terminal("tty-install", subscription="file:///private-subscription")
 assert sent, "subscription prompt missing"

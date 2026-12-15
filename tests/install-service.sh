@@ -74,15 +74,10 @@ done
 )
 
 # 使用真正的控制终端验证 /dev/tty 输入；每个子进程最多等待 5 秒。
-python3 - "$REPO_DIR/install.sh" <<'PY'
-import errno
-import os
-import pty
-import select
-import signal
+python3 -B - "$REPO_DIR/install.sh" "$TEST_DIR/lib" <<'PY'
 import sys
-import time
-
+sys.path.insert(0, sys.argv[2])
+from terminal import run
 script = '''set -eu
 . "$1"
 unset CI
@@ -97,36 +92,11 @@ _install_select_service auto ''
 printf '\\nSELECTED:%s\\n' "$_INSTALL_SELECTED_SERVICE"
 '''
 for replies, expected in ((b"2\n", b"nohup"), (b"invalid\n\n", b"systemd-user")):
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.execvp("bash", ["bash", "-c", script, "_", sys.argv[1]])
-    output, sent, deadline = b"", False, time.monotonic() + 5
-    try:
-        while b"SELECTED:" + expected not in output:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([fd], [], [], max(0, remaining))[0]:
-                raise RuntimeError("interactive selection timed out: " + repr(output))
-            try:
-                chunk = os.read(fd, 8192)
-            except OSError as error:
-                if error.errno != errno.EIO:
-                    raise
-                chunk = b""
-            if not chunk:
-                raise RuntimeError("interactive selection exited without result: " + repr(output))
-            output += chunk
-            if not sent and b"[1/2" in output:
-                os.write(fd, replies)
-                sent = True
-        if replies.startswith(b"invalid") and "请输入 1 或 2".encode() not in output:
-            raise RuntimeError("interactive selection omitted invalid-input prompt")
-    finally:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        os.waitpid(pid, 0)
-        os.close(fd)
+    rc, output = run(["bash", "-c", script, "_", sys.argv[1]],
+                     replies=[(b"[1/2", replies)], timeout=5)
+    assert rc == 0 and b"SELECTED:" + expected in output, (rc, output)
+    if replies.startswith(b"invalid"):
+        assert "请输入 1 或 2".encode() in output, output
 PY
 
 # 对入口使用未完成的本地安装替身；不下载、不操作宿主服务与 Shell 配置。
