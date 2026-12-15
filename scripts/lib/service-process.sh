@@ -112,48 +112,61 @@ _service_process_record_create() {
 _service_process_lock_owner_is_alive() {
     local lock=$1 owner_pid owner_starttime current_starttime
     [ -f "$lock/owner" ] && [ ! -L "$lock/owner" ] || return 1
-    read -r owner_pid owner_starttime <"$lock/owner" || return 1
+    { IFS=' ' read -r owner_pid owner_starttime <"$lock/owner"; } 2>/dev/null || return 1
+    [ -z "${2:-}" ] || [ "$owner_pid" = "$2" ] || return 1
     case $owner_pid in '' | *[!0-9]*) return 1 ;; esac
     case $owner_starttime in '' | *[!0-9]*) return 1 ;; esac
-    current_starttime=$(_service_process_starttime "$owner_pid") || return 1
+    # 进程还在但暂时无法读取身份时，不把锁当作残留锁回收。
+    current_starttime=$(_service_process_starttime "$owner_pid") || {
+        [ -d "/proc/$owner_pid" ] && [ -z "${2:-}" ]
+        return
+    }
     [ "$current_starttime" = "$owner_starttime" ]
 }
 
-_service_process_lock_acquire() {
-    local record=$1 lock attempt=0 owner_starttime
-    lock="${record}.lock"
-    while [ "$attempt" -lt 200 ]; do
-        if mkdir -m 0700 -- "$lock" 2>/dev/null; then
-            owner_starttime=$(_service_process_starttime "$BASHPID") || {
-                rmdir -- "$lock" 2>/dev/null || true
-                return 1
-            }
-            if ! printf '%s %s\n' "$BASHPID" "$owner_starttime" >"$lock/owner"; then
-                command rm -f -- "$lock/owner"
-                rmdir -- "$lock" 2>/dev/null || true
-                return 1
-            fi
-            _SERVICE_PROCESS_LOCK_PATH=$lock
+_service_process_lock_reap() (
+    # 在被检查的目录内清理。即使其他竞争者已重建同名目录，也不会删到新 owner。
+    [ ! -L "$1" ] || return 1
+    CDPATH= cd -P -- "$1" 2>/dev/null || return 1
+    [ -f owner ] && [ ! -L owner ] || return 1
+    _service_process_lock_owner_is_alive . && return 1
+    command rm -- owner 2>/dev/null
+)
+
+_service_process_lock_publish() (
+    local lock=$1 owner_pid=$2 owner_starttime pending attempt
+    owner_starttime=$(_service_process_starttime "$owner_pid") || return 1
+    pending=$(mktemp -d -- "$lock.XXXXXX") || return 1
+    trap 'command rm -f -- "$pending/owner"; rmdir -- "$pending"' EXIT
+    printf '%s %s\n' "$owner_pid" "$owner_starttime" >"$pending/owner" || return 1
+    for ((attempt = 0; attempt < 200; attempt++)); do
+        [ ! -L "$lock" ] || return 1
+        # 同目录重命名只能替换空目录。持锁时 owner 已存在，不暴露半写的记录。
+        if /bin/mv -fT -- "$pending" "$lock" 2>/dev/null; then
+            trap - EXIT
             return 0
         fi
-        [ -d "$lock" ] && [ ! -L "$lock" ] || return 1
-        if [ "$attempt" -ge 5 ] && ! _service_process_lock_owner_is_alive "$lock"; then
-            command rm -f -- "$lock/owner" 2>/dev/null || return 1
-            rmdir -- "$lock" 2>/dev/null || return 1
-            attempt=$((attempt + 1))
-            continue
+        if [ "$attempt" -ge 5 ]; then
+            _service_process_lock_reap "$lock" || true
         fi
-        attempt=$((attempt + 1))
         sleep 0.01
     done
     return 1
+)
+
+_service_process_lock_acquire() {
+    # 先传入实际持锁者的 PID，不能在命令替换里读取子进程的 BASHPID。
+    _service_process_lock_publish "$1.lock" "$BASHPID" || return 1
+    _SERVICE_PROCESS_LOCK_PATH=$1.lock
 }
 
 _service_process_lock_release() {
     local lock=$1
-    [ -n "$lock" ] || return 1
-    command rm -f -- "$lock/owner" || return 1
-    rmdir -- "$lock" || return 1
+    [ -n "$lock" ] && [ ! -L "$lock" ] || return 1
+    _service_process_lock_owner_is_alive "$lock" "$BASHPID" || return 1
+    command rm -- "$lock/owner" || return 1
+    # 刚清空的目录可能已被下一位持锁者原子替换。
+    rmdir -- "$lock" 2>/dev/null || [ -f "$lock/owner" ] || [ ! -d "$lock" ] || return 1
     [ "${_SERVICE_PROCESS_LOCK_PATH:-}" != "$lock" ] || unset _SERVICE_PROCESS_LOCK_PATH
 }
 
