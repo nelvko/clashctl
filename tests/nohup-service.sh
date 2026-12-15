@@ -200,22 +200,71 @@ test_privileged_record_is_root_owned_and_authoritative() {
     [ ! -e "$record" ] || fail 'privileged helper retained its root-side process record'
 }
 
+test_live_process_lock_is_exclusive() {
+    local record="$WORK_DIR/live-record" lock holder=$BASHPID rc=0
+    lock="$record.lock"
+    # 持锁 shell 应比读取 /proc 的命令替换进程更早启动。
+    sleep 0.1
+    _service_process_lock_acquire "$record" || fail 'could not acquire process lock'
+    [ "$(cat "$lock/owner")" = "$holder $(_service_process_starttime "$holder")" ] ||
+        fail 'process lock recorded another process start time'
+    if ( _service_process_lock_release "$lock" ); then fail 'subshell released its parent lock'; fi
+    (
+        _service_process_starttime() { return 1; }
+        if _service_process_lock_reap "$lock"; then fail 'removed a lock with unreadable process identity'; fi
+    )
+    (
+        # 快进重试等待，实际使用独立 Bash 进程和同一个文件系统锁。
+        sleep() { :; }
+        _service_process_lock_acquire "$record"
+    ) || rc=$?
+    [ "$rc" -eq 1 ] || fail 'a second process acquired a live lock'
+    _service_process_lock_owner_is_alive "$lock" || fail 'live lock was lost'
+    (
+        sleep() { : >"$WORK_DIR/interrupted"; kill -TERM "$BASHPID"; }
+        _service_process_lock_acquire "$record"
+    ) 2>/dev/null && fail 'interrupted contender acquired the lock'
+    [ -f "$WORK_DIR/interrupted" ] || fail 'contender was not interrupted while waiting'
+    if compgen -G "$lock.*" >/dev/null; then fail 'interrupted contender left a pending lock'; fi
+    _service_process_lock_release "$lock" || fail 'owner could not release its lock'
+    (
+        _service_process_lock_acquire "$record" && _service_process_lock_release "$lock"
+    ) || fail 'contender failed to take over after release'
+}
+
 test_stale_process_lock_is_recovered() {
-    local record="$WORK_DIR/stale-record" lock acquired
+    local record="$WORK_DIR/stale-record" lock pid
+    local -a contenders=()
     lock="${record}.lock"
     mkdir -m 0700 -- "$lock"
     printf '%s %s\n' 99999999 1 >"$lock/owner"
-    _service_process_lock_acquire "$record" || fail 'stale process lock was not recovered'
-    acquired=$_SERVICE_PROCESS_LOCK_PATH
-    [ "$acquired" = "$lock" ] || fail 'recovered lock path is incorrect'
-    _service_process_lock_release "$acquired" || fail 'recovered process lock was not released'
+    for _ in 1 2 3 4; do
+        (
+            _service_process_lock_acquire "$record" || fail 'stale process lock was not recovered'
+            [ "$_SERVICE_PROCESS_LOCK_PATH" = "$lock" ] || fail 'recovered lock path is incorrect'
+            mkdir "$WORK_DIR/critical" || fail 'two contenders entered at once'
+            sleep 0.08
+            rmdir "$WORK_DIR/critical"
+            _service_process_lock_release "$lock" || fail 'recovered process lock was not released'
+        ) &
+        contenders+=("$!")
+    done
+    for pid in "${contenders[@]}"; do
+        wait "$pid" || fail 'concurrent stale lock recovery failed'
+    done
     [ ! -e "$lock" ] || fail 'released process lock directory remains'
+    mkdir "$WORK_DIR/foreign"
+    printf '%s %s\n' 99999999 1 >"$WORK_DIR/foreign/owner"
+    ln -s "$WORK_DIR/foreign" "$lock"
+    if _service_process_lock_acquire "$record"; then fail 'followed a linked lock directory'; fi
+    [ -f "$WORK_DIR/foreign/owner" ] || fail 'removed owner through a linked lock directory'
 }
 
 test_exact_record_and_atomic_binary_replacement
 test_pid_identity_is_rechecked_before_term
 test_pid_identity_is_rechecked_before_kill
 test_privileged_record_is_root_owned_and_authoritative
+test_live_process_lock_is_exclusive
 test_stale_process_lock_is_recovered
 
 printf 'nohup-service: ok\n'
