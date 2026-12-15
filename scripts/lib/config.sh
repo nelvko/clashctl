@@ -475,7 +475,7 @@ _build_runtime_config() {
           $configList | map(
             . as $configItem |
             (
-              $overrideList[] | select(.name == $configItem.name)
+              $overrideList[] | select((.name | tostring | @base64) == ($configItem.name | tostring | @base64))
             ) // $configItem
           )
         ) +
@@ -485,11 +485,15 @@ _build_runtime_config() {
       ########################################
       #         ProxyGroups Inject           #
       ########################################
-      ($mixin.proxy-groups.inject // {}) as $inj |
+      (($mixin.proxy-groups.inject // {}) | with_entries(.key |= (tostring | @base64))) as $inj |
       .proxy-groups[] |= (
-        . as $g |
-        ($inj | .[$g.name] // []) as $extra |
-        .proxies = (.proxies + $extra | unique)
+        (.name | tostring | @base64) as $id |
+        ($inj | .[$id] // []) as $extra |
+        # 只有 use 的组若未指定注入，保留原有的提供者配置。
+        with(
+          select((.proxies | type) == "!!seq" or ($extra | length) > 0);
+          .proxies = ((.proxies // []) + $extra | unique)
+        )
       )
     ' "$1" "$CLASH_CONFIG_MIXIN"
 }
