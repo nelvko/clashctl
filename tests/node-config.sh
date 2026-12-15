@@ -16,6 +16,14 @@ proxies:
   - {name: replaced, type: hysteria2, auth: removed}
   - {name: explicit, type: hysteria2, auth: unused, password: ""}
   - {name: "other*", type: http, server: safe.test}
+proxy-groups:
+  - {name: "组*", type: select, proxies: [DIRECT]}
+  - {name: "组?", type: select, proxies: [DIRECT]}
+  - {name: 组1, type: select, proxies: [DIRECT]}
+  - {name: "JP?", type: select, proxies: [DIRECT]}
+  - {name: JP1, type: select, proxies: [DIRECT]}
+  - {name: provider, type: select, use: [source]}
+  - {name: with-extra, type: select, use: [source]}
 YAML
 cat >"$CLASH_CONFIG_MIXIN" <<'YAML'
 proxies:
@@ -28,6 +36,13 @@ proxies:
     - {name: other1, type: http, server: unintended.test, password: one-only}
   append:
     - {name: local, type: hysteria2, auth: local-secret}
+proxy-groups:
+  override:
+    - {name: JP1, type: select, proxies: [REJECT]}
+  inject:
+    组1: [REJECT, DIRECT, REJECT]
+    "组?": [local]
+    with-extra: [local]
 YAML
 cp "$CLASH_CONFIG_BASE" "$WORK_DIR/before"
 _build_runtime_config "$CLASH_CONFIG_BASE" >"$CLASH_CONFIG_RUNTIME"
@@ -43,6 +58,19 @@ check '.proxies[5].type == "http" and .proxies[5].auth == null and .proxies[6].p
 check '.proxies[7].server == "safe.test" and .proxies[7].password == null' 'override used a wildcard in the subscription'
 check '(.proxies | length) == 9 and .proxies[8].password == "local-secret"' 'unexpected list changes'
 check '.proxies | all_c(.skip-cert-verify == null)' 'certificate verification changed'
+# 用文本比较组名与成员顺序，避免断言本身把 * 和 ? 当作通配符。
+"$BIN_YQ" -r '.proxy-groups[] | .name + ": " + ((.proxies // .use) | join(","))' "$CLASH_CONFIG_RUNTIME" >"$WORK_DIR/groups"
+diff -u - "$WORK_DIR/groups" <<'GROUPS' || fail 'group override or injection did not match the exact name'
+组*: DIRECT
+组?: DIRECT,local
+组1: DIRECT,REJECT
+JP?: DIRECT
+JP1: REJECT
+provider: source
+with-extra: local
+GROUPS
+check '.proxy-groups[5] | has("proxies") | not' 'unrelated provider group gained a proxies field'
+check '.proxy-groups[6].use[0] == "source"' 'injection removed the provider'
 CLASHCTL_KERNEL=clash _build_runtime_config "$CLASH_CONFIG_BASE" >"$CLASH_CONFIG_RUNTIME"
 check '.proxies[0].password == null' 'other kernels should keep their authentication schema'
 printf 'node-config: ok\n'
