@@ -15,6 +15,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 assert_eq() {
     [ "$1" = "$2" ] || fail "$3: expected [$1], got [$2]"
 }
+assert_empty() { [ ! -s "$1" ] || fail "$2"; }
 assert_contains() { grep -Fqs -- "$2" "$1" || fail "$3: missing [$2]"; }
 assert_not_contains() {
     if grep -Fqs -- "$2" "$1"; then fail "$3: unexpectedly found [$2]"; fi
@@ -32,6 +33,23 @@ wait_until() {
         attempts=$((attempts - 1))
     done
     return 1
+}
+
+wait_for_file() {
+    local file=$1 pid=$2 description=$3 attempt
+    for ((attempt = 0; attempt < 300; attempt++)); do
+        [ -e "$file" ] && return 0
+        kill -0 "$pid" 2>/dev/null || fail "$description: process exited early"
+        sleep 0.01
+    done
+    fail "$description: timed out"
+}
+
+make_command_home() {
+    mkdir -p "$1/scripts"
+    cp -r "$REPO_DIR/scripts/"{lib,cmd} "$1/scripts/"
+    printf '1\n' >"$1/.clashctl-format"
+    printf 'CLASHCTL_KERNEL=mihomo\nINIT_TYPE=nohup\n' >"$1/.env"
 }
 
 init_fixture_repo() {

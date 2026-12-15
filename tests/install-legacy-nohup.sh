@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 旧 master 的 nohup 进程无 pid 文件，迁移时只应接管属于旧目录的内核。
 set -euo pipefail
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 mkdir "$WORK_DIR/bin"
 export TEST_CRONTAB="$WORK_DIR/crontab"
 : >"$TEST_CRONTAB"
@@ -18,27 +18,20 @@ chmod +x "$WORK_DIR/bin/crontab"
 export PATH="$WORK_DIR/bin:$PATH"
 old_pid='' restored_pid='' foreign_pid='' altered_pid='' writer_pid=''
 interrupt_old_pid='' interrupt_restored_pid='' interrupt_launcher_pid='' interrupt_main_pid=''
-cleanup() {
+cleanup_hook() {
     if declare -F _install_legacy_profiles_lock_release >/dev/null 2>&1; then
         _install_legacy_profiles_lock_release || true
     fi
     if declare -F operation_lock_release >/dev/null 2>&1; then
         operation_lock_release || true
     fi
-    [ -z "$old_pid" ] || kill "$old_pid" 2>/dev/null || true
-    [ -z "$restored_pid" ] || kill "$restored_pid" 2>/dev/null || true
-    [ -z "$foreign_pid" ] || kill "$foreign_pid" 2>/dev/null || true
-    [ -z "$altered_pid" ] || kill "$altered_pid" 2>/dev/null || true
-    [ -z "$writer_pid" ] || kill "$writer_pid" 2>/dev/null || true
-    [ -z "$interrupt_old_pid" ] || kill "$interrupt_old_pid" 2>/dev/null || true
-    [ -z "$interrupt_restored_pid" ] || kill "$interrupt_restored_pid" 2>/dev/null || true
-    [ -z "$interrupt_main_pid" ] || kill "$interrupt_main_pid" 2>/dev/null || true
-    [ -z "$interrupt_launcher_pid" ] || kill "$interrupt_launcher_pid" 2>/dev/null || true
+    local pid
+    for pid in "$old_pid" "$restored_pid" "$foreign_pid" "$altered_pid" "$writer_pid" \
+        "$interrupt_old_pid" "$interrupt_restored_pid" "$interrupt_main_pid" "$interrupt_launcher_pid"; do
+        [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+    done
     wait 2>/dev/null || true
-    rm -rf -- "$WORK_DIR"
 }
-trap cleanup EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 CLASHCTL_INSTALL_RUNNING=1 . "$REPO_DIR/install.sh"
 . "$REPO_DIR/scripts/install-migration.sh"

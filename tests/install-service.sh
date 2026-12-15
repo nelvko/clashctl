@@ -2,10 +2,8 @@
 # 服务方式选择只做能力探测；安装入口必须保留显式参数供初始化使用。
 # shellcheck disable=SC2317  # 安装器间接调用测试替身。
 set -euo pipefail
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-trap 'rm -rf -- "$WORK_DIR"' EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # shellcheck source=../install.sh
 . "$REPO_DIR/install.sh"

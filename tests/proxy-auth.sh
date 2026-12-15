@@ -2,9 +2,8 @@
 # 首组认证应分别编码用户名、密码，并在调用 on 的 Shell 中导出可用的 URL。
 set -euo pipefail
 
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-trap 'rm -rf -- "$WORK_DIR"' EXIT
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 TEST_YQ=${TEST_YQ:-$(command -v yq || true)}
 [ -x "$TEST_YQ" ] || { printf 'Set TEST_YQ to a MikeFarah yq v4 executable\n' >&2; exit 1; }
 export CLASHCTL_HOME="$WORK_DIR/home" XDG_CACHE_HOME="$WORK_DIR/cache" CLASHCTL_KERNEL=mihomo

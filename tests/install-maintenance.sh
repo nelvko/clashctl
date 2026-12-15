@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # Only verified old-install jobs are paused; running old commands drain naturally.
 set -euo pipefail
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 child_pid=''
-cleanup() {
+cleanup_hook() {
     [ -z "$child_pid" ] || kill "$child_pid" 2>/dev/null || true
     wait 2>/dev/null || true
     _install_maintenance_restore || true
     _install_maintenance_cleanup || true
-    rm -rf -- "$WORK_DIR"
 }
-trap cleanup EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 # shellcheck source=../scripts/install-migration.sh
 . "$REPO_DIR/scripts/install-migration.sh"
 

@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-trap 'rm -rf -- "$WORK_DIR"' EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 export CLASHCTL_HOME="$WORK_DIR/home" CLASHCTL_SRC="$REPO_DIR" CLASHCTL_KERNEL=mihomo INIT_TYPE=systemd
 . "$REPO_DIR/scripts/lib/common.sh"
 . "$REPO_DIR/scripts/lib/service.sh"
-# 所有服务操作都限制在临时目录，不调用宿主 init。
+# 显式模拟系统服务，避免普通用户自动回退至 nohup。所有文件都写入临时目录。
+service_manager=systemd
 _service_target() { printf '%s/unit.service\n' "$WORK_DIR"; }
 systemctl() {
     case "$*" in

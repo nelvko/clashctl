@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
 # 通过真实 Bash/Zsh/Fish 和 PTY 检查订阅输入，下载与落盘使用桩。
 set -euo pipefail
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-trap 'rm -rf -- "$WORK_DIR"' EXIT
-mkdir -p "$WORK_DIR/home/scripts" "$WORK_DIR/user"
-cp -r "$REPO_DIR/scripts/"{lib,cmd} "$WORK_DIR/home/scripts/"
-printf '1\n' >"$WORK_DIR/home/.clashctl-format"
-printf 'CLASHCTL_KERNEL=mihomo\nINIT_TYPE=nohup\n' >"$WORK_DIR/home/.env"
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
+mkdir -p "$WORK_DIR/user"
+make_command_home "$WORK_DIR/home"
 cat >"$WORK_DIR/home/scripts/cmd/zz-fixture.sh" <<'EOF'
 _sub_url_exists() { return 1; }
 _sub_download() {

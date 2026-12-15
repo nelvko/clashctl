@@ -1,40 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TEST_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-REPO_DIR=$(cd -- "$TEST_DIR/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 PIDS=()
-cleanup() {
+cleanup_hook() {
     local pid
     for pid in "${PIDS[@]}"; do
         kill -CONT "$pid" 2>/dev/null || true
         kill -KILL "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     done
-    command rm -rf -- "$WORK_DIR"
-}
-trap cleanup EXIT
-
-fail() {
-    printf 'FAIL: %s\n' "$*" >&2
-    exit 1
-}
-
-assert_contains() {
-    local file=$1 expected=$2 description=$3
-    grep -Fqs -- "$expected" "$file" || fail "$description: missing [$expected]"
-}
-
-wait_for_file() {
-    local file=$1 pid=$2 description=$3 attempt=0
-    while [ "$attempt" -lt 300 ]; do
-        [ -e "$file" ] && return 0
-        kill -0 "$pid" 2>/dev/null || fail "$description: process exited early"
-        attempt=$((attempt + 1))
-        sleep 0.01
-    done
-    fail "$description: timed out"
 }
 
 # shellcheck source=../scripts/lib/operation-lock.sh

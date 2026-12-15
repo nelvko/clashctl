@@ -4,9 +4,9 @@
 # shellcheck disable=SC2034  # 配置变量由间接调用的库函数读取。
 set -euo pipefail
 
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-cleanup() {
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
+cleanup_hook() {
     local record pid
     for record in "$WORK_DIR"/*.pid; do
         [ -f "$record" ] || continue
@@ -14,10 +14,7 @@ cleanup() {
         kill -TERM "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     done
-    command rm -rf -- "$WORK_DIR"
 }
-trap cleanup EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 # 单独加载订阅命令时仍应能按需加载锁实现，旧锁文件也不应阻塞新锁目录。
 CLASH_PROFILES_LOCK="$WORK_DIR/profiles.lock"

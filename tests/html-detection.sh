@@ -2,10 +2,8 @@
 # 订阅 HTML 检测：真实 HTML 页面须拒绝；字段值中含 HTML 标签文本的原生配置不能误判。
 set -euo pipefail
 
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-trap 'command rm -rf -- "$WORK_DIR"' EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # 测试不下载依赖；CI 安装固定版本，本地可通过 TEST_YQ 指定 MikeFarah yq v4。
 TEST_YQ=${TEST_YQ:-$(command -v yq || true)}

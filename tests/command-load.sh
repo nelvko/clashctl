@@ -4,15 +4,8 @@
 # 不依赖内核、网络与服务，可在 CI 长期保留。
 set -euo pipefail
 
-TEST_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-REPO_DIR=$(cd -- "$TEST_DIR/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-trap '/usr/bin/rm -rf -- "$WORK_DIR"' EXIT
-
-fail() {
-    printf 'FAIL: %s\n' "$*" >&2
-    exit 1
-}
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # 造一个最小安装目录：只需要 scripts/ 与 .env，供加载器 source。
 HOME_DIR="$WORK_DIR/home"

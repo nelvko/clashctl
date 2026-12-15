@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # 真实 yq、订阅锁、配置合并和落盘，仅替换下载、内核校验及服务操作。
 set -euo pipefail
-REPO_DIR=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-trap 'rm -rf -- "$WORK_DIR"' EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 export CLASHCTL_HOME="$WORK_DIR/home" CLASHCTL_KERNEL=mihomo CLASHCTL_COLOR=never
 . "$REPO_DIR/scripts/lib/common.sh"
 . "$REPO_DIR/scripts/lib/config.sh"

@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # 首次使用 UI/订阅转换器走真实组件安装，只替换网络和运行中的服务。
 set -euo pipefail
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-WORK_DIR=$(mktemp -d)
-trap 'rm -rf -- "$WORK_DIR"' EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=lib/common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/common.sh"
 command -v zsh >/dev/null || fail 'zsh is required'
 export COMPONENT_FIXTURES="$WORK_DIR/fixtures" COMPONENT_DOWNLOADS="$WORK_DIR/downloads"
 mkdir -p "$COMPONENT_FIXTURES/subconverter" "$WORK_DIR/bin"
