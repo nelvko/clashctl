@@ -73,6 +73,7 @@ for service_manager in systemd systemd-user; do
                 fail "$setting dropped cross-user process matching"
         done
     fi
+    [ "$(stat -c %a "$target")" = 644 ] || fail "$service_manager wrote an unexpected unit mode"
     grep -q daemon-reload "$CALLS" || fail "$service_manager did not reload after installation"
     [ "$(service_main_pid)" = 4242 ] || fail "$service_manager did not parse and validate MainPID"
     for PID_OUTPUT in 'MainPID=' 'MainPID=0' 'MainPID=1' 'MainPID=invalid' 'Unknown=4242'; do
@@ -81,4 +82,19 @@ for service_manager in systemd systemd-user; do
     PID_OUTPUT='MainPID=4242'
     rm -- "$target"
 done
+
+# 已安装命令运行时通常没有源码目录，服务模板应回退到安装目录。
+mkdir -p "$CLASHCTL_HOME/scripts/init"
+cp -- "$REPO_DIR/scripts/init/systemd.sh" "$CLASHCTL_HOME/scripts/init/systemd.sh"
+CLASHCTL_SRC= service_manager=systemd
+target=$(_service_target)
+install_service || fail 'systemd did not use the installed template fallback'
+grep -Fqx "ExecStart=$BIN_KERNEL -d $CLASH_RESOURCES_DIR -f $CLASH_CONFIG_RUNTIME" "$target" ||
+    fail 'systemd fallback template was not rendered'
+
+# 模板缺失时必须让安装失败，不能留下半成品服务文件。
+CLASHCTL_SRC="$WORK_DIR/missing"
+rm -f -- "$target"
+if install_service >/dev/null 2>&1; then fail 'systemd accepted a missing service template'; fi
+[ ! -e "$target" ] || fail 'systemd left a service file after template failure'
 printf 'systemd-compat: ok\n'

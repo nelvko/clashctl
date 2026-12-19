@@ -800,7 +800,8 @@ _render_service_unit() {
     local dst=$1
     detect_service_manager
 
-    local template_dir="${CLASHCTL_SRC}/scripts/init"
+    # 运行期环境可能没有 install.sh 的源码路径，已安装副本仍带有模板。
+    local template_dir="${CLASHCTL_SRC:-$CLASHCTL_HOME}/scripts/init"
     local kernel_desc="$CLASHCTL_KERNEL Daemon, A[nother] Clash Kernel."
     local cmd_path="${BIN_KERNEL}"
     local cmd_arg="-d ${CLASH_RESOURCES_DIR} -f ${CLASH_CONFIG_RUNTIME}"
@@ -839,7 +840,7 @@ _render_service_unit() {
         -e "s#placeholder_pid_path#$service_pid_path#g" \
         -e "s#placeholder_kernel_name#$CLASHCTL_KERNEL#g" \
         -e "s#placeholder_kernel_desc#$kernel_desc#g" \
-        "$dst"
+        "$dst" || return 1
 }
 
 _service_definition_is_owned() {
