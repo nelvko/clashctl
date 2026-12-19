@@ -65,6 +65,7 @@ _tun_prepare_start() (
     trap 'exit 129' HUP
     cp -p -- "$CLASH_CONFIG_MIXIN" "$stage/before" || return 1
     "$BIN_YQ" '.tun.enable = true' "$stage/before" >"$stage/mixin" || return 1
+    _protect_ssh_route "$stage/mixin" || return 1
     CLASH_CONFIG_MIXIN=$stage/mixin _prepare_runtime_config "$stage/runtime" || return 1
     service_stop &>/dev/null || return 1
     trap '' INT TERM HUP

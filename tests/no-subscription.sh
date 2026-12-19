@@ -18,6 +18,7 @@ case $("$TEST_YQ" --version 2>&1) in
 esac
 export TEST_YQ
 export CLASHCTL_HOME="$WORK_DIR/home" CLASHCTL_KERNEL=mihomo CLASHCTL_COLOR=never TERM=dumb
+unset SSH_CLIENT SSH_CONNECTION
 mkdir -p -- "$CLASHCTL_HOME/data" "$CLASHCTL_HOME/resources"
 # shellcheck source=../scripts/lib/common.sh
 . "$REPO_DIR/scripts/lib/common.sh"
@@ -169,7 +170,7 @@ assert_runtime 'has("dns") | not' 'direct mode received an unsolicited DNS liste
     "$TEST_YQ" -i '.tun.enable = true' "$CLASH_CONFIG_MIXIN"
     _merge_config
     assert_runtime '.dns.enable == true and .dns.listen == "127.0.0.1:1053"' 'fallback DNS is not local to this host'
-    assert_runtime '.tun.strict-route == true and (.tun.route-exclude-address | join(",")) == "fe80::/10"' 'strict TUN lost DHCPv6'
+    assert_runtime '.tun.strict-route == true and .tun.stack == "gvisor" and .tun.mtu == 1500 and (.tun.route-exclude-address | join(",")) == "fe80::/10"' 'strict TUN defaults changed'
     "$TEST_YQ" -i '.tun.route-exclude-address = ["10.0.0.0/8"]' "$CLASH_CONFIG_MIXIN"
     _merge_config
     assert_runtime '(.tun.route-exclude-address | join(",")) == "10.0.0.0/8,fe80::/10"' 'custom exclusions changed'

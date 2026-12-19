@@ -121,6 +121,8 @@ done
     "$BIN_YQ" -e '.tun.enable == false' "$CLASH_CONFIG_RUNTIME" >/dev/null || fail 'unsafe runtime published'
     SSH_CONNECTION='192.0.2.1 55555 192.0.2.2 22' _merge_config || fail 'IPv4 SSH was blocked'
     "$BIN_YQ" -e '.ipv6 == false' "$CLASH_CONFIG_RUNTIME" >/dev/null || fail 'explicit IPv6 setting lost'
+    "$BIN_YQ" -e '.tun.route-exclude-address | any_c(. == "192.0.2.1/32")' "$CLASH_CONFIG_RUNTIME" >/dev/null || fail 'IPv4 SSH peer was not excluded from TUN'
+    "$BIN_YQ" -e '.tun.route-exclude-address | any_c(. == "192.0.2.2/32")' "$CLASH_CONFIG_RUNTIME" >/dev/null || fail 'IPv4 SSH management address was not excluded from TUN'
     "$BIN_YQ" -i '.tun.auto-route = false' "$CLASH_CONFIG_MIXIN"
     _merge_config || fail 'manual routing was blocked'
     "$BIN_YQ" -i '.tun.auto-route = true | .ipv6 = true | .tun.inet6-address = []' "$CLASH_CONFIG_MIXIN"

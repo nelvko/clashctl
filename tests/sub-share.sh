@@ -42,7 +42,7 @@ run add --raw <<<"$hy2" || fail 'Hysteria2 stdin import failed'
 second=$("$BIN_YQ" '.profiles[1].name' "$CLASH_PROFILES_META")
 [[ -n $second && $second != *secret* ]] || fail 'credential in default subscription name'
 run use "$second" || fail 'HY2 use failed'
-check '.proxies[0] | (.type == "hysteria2" and .password == "user:secret@pass+2+1" and .obfs-password == "secret=&" and .port == 443 and .skip-cert-verify == null)' 'HY2 parameters'
+check '.proxies[0] | (.type == "hysteria2" and .password == "user:secret@pass+2+1" and .obfs-password == "secret=&" and .port == 443 and .skip-cert-verify == true)' 'HY2 parameters'
 run update "$second" --url - <<<'hysteria2://secret@other.test:8444?sni=other.test#next' || fail 'HY2 replace failed'
 check '.proxies[0].name == "next" and .proxies[0].port == 8444' 'replacement did not apply'
 run update --all || fail 'share refresh failed'

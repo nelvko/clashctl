@@ -31,6 +31,7 @@
 已有的系统服务需要更新单元文件。`clashctl update` 只更新项目文件。请用原安装账户在原路径重新运行安装器，例如 `bash "$CLASHCTL_HOME/install.sh" --home "$CLASHCTL_HOME"`。安装器会更新匹配旧标准模板的系统单元并重新加载 systemd，保留手工定制的单元。新启动设置在下次服务启动时生效。
 
 - 依赖 IPv6 管理时，先检查订阅中的 `ipv6`。需要双栈时在 Mixin 顶层设置 `ipv6: true`。在可识别的 IPv6 SSH 会话中，如果启用了 TUN 自动路由、严格路由且显式关闭 IPv6，clashctl 会拒绝应用配置。
+- 在当前 SSH 会话中开启 TUN 时，clashctl 会把 SSH 对端和本机管理地址加入运行配置的排除列表，避免严格路由切断这条连接。其他管理地址或没有 SSH 会话时仍需手动配置。
 - 如果管理地址固定但分配较晚，把 **NAS 自己的管理地址** 加到已有的 `tun.route-exclude-address` 列表，例如 `- 2001:db8:1::1/128`。替换为真实地址，每个地址单独一项。地址动态变化时可测试 `tun.auto-redirect: false`，并复核容器和转发流量。
 - 保存后从另一台机器新建 SSH 连接并访问管理页。重启后再次检查。上述设置不会向 UFW 添加放行规则。
 
@@ -58,6 +59,8 @@ proxies:
 `patch` 作用于合并后的静态节点，保留未指定的字段，不修改订阅原文。配置跨订阅生效，切换订阅时留意同名节点。删除相应条目即可撤销。由 `proxy-providers` 提供的节点请在来源处修正。
 
 Hysteria2 出现 `authentication failed` 时，请核对服务端凭据。对 Mihomo 静态节点，若只有非空字符串 `auth`，clashctl 会在运行配置中补上 `password`。显式设置的 `password` 优先。
+
+为兼容使用伪装 SNI 和自签证书的常见分享节点，运行配置会对 Hysteria2 节点设置 `skip-cert-verify: true`，并删除与 `password` 冲突的 `auth` 字段。这样不会修改订阅原文，但代表这些节点不再校验证书，请只使用可信的节点来源。
 
 若普通代理正常而 TUN 失败，先确认请求确实命中了同一节点，再分别测试 `tun.stack: gvisor` 和 `tun.mtu: 1500`。每次只改一项，按实际链路调整 MTU。节点测速只测目标 URL，检查 UDP 还需要实际的 UDP 请求及对应的内核日志。
 

@@ -50,14 +50,14 @@ cmp "$CLASH_CONFIG_BASE" "$WORK_DIR/before" || fail 'subscription was changed'
 check() {
     "$BIN_YQ" -e "$1" "$CLASH_CONFIG_RUNTIME" >/dev/null || fail "$2"
 }
-check '.proxies[0].password == "0123" and .proxies[0].auth == "0123"' 'auth-only HY2 node lost its password'
+check '.proxies[0].password == "0123" and .proxies[0].auth == null and .proxies[0].skip-cert-verify == true' 'auth-only HY2 node was not normalized'
 check '.proxies[0].sni == "correct.test" and .proxies[0].server == "one.test" and .proxies[0].udp == true' 'patch dropped connection options'
-check '.proxies[1].sni == "literal.test" and .proxies[1].password == "keep" and .proxies[1].alpn == null' 'literal name or existing password changed'
+check '.proxies[1].sni == "literal.test" and .proxies[1].password == "keep" and .proxies[1].auth == null and .proxies[1].skip-cert-verify == true and .proxies[1].alpn == null' 'literal name or existing password changed'
 check '.proxies[2].password == null and .proxies[3].password == null and .proxies[4].password == null' 'unrelated auth was copied'
-check '.proxies[5].type == "http" and .proxies[5].auth == null and .proxies[6].password == ""' 'explicit settings overwritten'
+check '.proxies[5].type == "http" and .proxies[5].auth == null and .proxies[6].password == "" and .proxies[6].auth == null and .proxies[6].skip-cert-verify == true' 'explicit settings overwritten'
 check '.proxies[7].server == "safe.test" and .proxies[7].password == null' 'override used a wildcard in the subscription'
-check '(.proxies | length) == 9 and .proxies[8].password == "local-secret"' 'unexpected list changes'
-check '.proxies | all_c(.skip-cert-verify == null)' 'certificate verification changed'
+check '(.proxies | length) == 9 and .proxies[8].password == "local-secret" and .proxies[8].auth == null and .proxies[8].skip-cert-verify == true' 'unexpected list changes'
+check '[.proxies[] | select(.type == "hysteria2" and (.skip-cert-verify != true or has("auth")))] | length == 0' 'Hysteria2 compatibility fields were not normalized'
 # 用文本比较组名与成员顺序，避免断言本身把 * 和 ? 当作通配符。
 "$BIN_YQ" -r '.proxy-groups[] | .name + ": " + ((.proxies // .use) | join(","))' "$CLASH_CONFIG_RUNTIME" >"$WORK_DIR/groups"
 diff -u - "$WORK_DIR/groups" <<'GROUPS' || fail 'group override or injection did not match the exact name'

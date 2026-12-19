@@ -352,6 +352,7 @@ _prepare_runtime_config() {
     _errorcat '配置合并失败：请检查主配置与 Mixin'
     return 1
   fi
+  _protect_ssh_route "$candidate" || return 1
   if ! _valid_config "$candidate"; then
     _errorcat '验证失败：请检查 Mixin 配置'
     return 1
@@ -359,11 +360,40 @@ _prepare_runtime_config() {
   # IPv6 SSH 不能依赖防火墙放行来绕过严格路由的 unreachable 规则。
   local ssh_peer=${SSH_CONNECTION:-${SSH_CLIENT:-}}
   if [[ ${ssh_peer%% *} == *:* ]] && [ "${CLASHCTL_KERNEL:-mihomo}" = mihomo ] &&
-      "$BIN_YQ" -e '.tun.enable == true and .tun.auto-route != false and .tun.strict-route == true and
+      "$BIN_YQ" -e '.tun.enable == true and (.tun.auto-route == false | not) and .tun.strict-route == true and
         (.ipv6 == false or ((.tun | has("inet6-address")) and (.tun.inet6-address | length) == 0))' "$candidate" &>/dev/null; then
     _errorcat '严格路由下禁用 IPv6 会切断当前 IPv6 SSH 连接，未应用配置。请检查 ipv6 和 tun.inet6-address，或从本地控制台操作'
     return 1
   fi
+}
+
+# 严格自动路由会把当前 SSH 对端也交给 TUN。把当前会话的管理地址留在物理路由，
+# 既能保护 IPv4 SSH，也能在 IPv6 已启用时保护 IPv6 SSH。IPv6 禁用时仍由下方的
+# guard 拒绝应用配置，避免只排除一个地址却留下错误的 IPv6 设置。
+_protect_ssh_route() {
+  local config=$1 source local_address address addresses
+  if [ -n "${SSH_CONNECTION:-}" ]; then
+    read -r source _ local_address _ <<<"$SSH_CONNECTION"
+  else
+    read -r source _ <<<"${SSH_CLIENT:-}"
+  fi
+  [ -n "$source" ] || return 0
+  [ "${CLASHCTL_KERNEL:-mihomo}" = mihomo ] || return 0
+  "$BIN_YQ" -e '.tun.enable == true and (.tun.auto-route == false | not) and .tun.strict-route == true' \
+    "$config" &>/dev/null || return 0
+  addresses=''
+  for address in "$source" "$local_address"; do
+    case "$address" in
+      *:*) address=$address/128 ;;
+      *.*) address=$address/32 ;;
+      *) continue ;;
+    esac
+    addresses=${addresses:+$addresses,}$address
+  done
+  [ -n "$addresses" ] || return 0
+  SSH_ROUTE_EXCLUDES=$addresses "$BIN_YQ" -i '
+    .tun.route-exclude-address = ((.tun.route-exclude-address // []) + (strenv(SSH_ROUTE_EXCLUDES) | split(",")) | unique)
+  ' "$config"
 }
 
 _build_runtime_config() {
@@ -437,10 +467,17 @@ _build_runtime_config() {
           with(select($patch | has($name)); . *= $patch[$name])
         )
       ) |
-      # 部分 Hysteria2 配置沿用 auth，Mihomo 出站读取 password。
+      # Hysteria2 的 QUIC 出站不能在 system 栈下绕过 Meta TUN，默认模板使用 gVisor。
+      # 兼容常见分享链接的 auth 别名，同时避免 auth 与 password 并存导致认证失败。
+      # 分享链接常用伪装 SNI 和自签证书，运行配置按项目约定跳过该节点的证书校验。
       with(select(strenv(CLASHCTL_KERNEL) == "mihomo");
-        .proxies[] |= with(select(.type == "hysteria2" and (has("password") | not)
-          and (.auth | tag) == "!!str" and .auth != ""); .password = .auth)
+        .proxies[] |= with(select(.type == "hysteria2");
+          with(select((has("password") | not) and (.auth | tag) == "!!str" and .auth != "");
+            .password = .auth
+          ) |
+          del(.auth) |
+          .["skip-cert-verify"] = true
+        )
       ) |
 
       # 仅为当前订阅中的两个静态节点设置两跳，丢失任一端时拒绝降级为直连出口。

@@ -39,7 +39,8 @@ proxy-groups:
 tun:
   enable: false
   device: clashctl
-  stack: system
+  stack: gvisor
+  mtu: 1500
   auto-route: true
   auto-redir: true # clash
   auto-redirect: true # mihomo
