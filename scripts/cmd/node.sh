@@ -8,18 +8,18 @@
 # ─────────────────────────────────────────────────────────────
 
 clashnode() {
+    # node 使用 Bash 数组和关联数组；交给 Bash 子进程执行。
+    if ! _clashctl_in_bash; then
+        _clashctl_run_in_bash clashnode "$@"
+        return
+    fi
+
     case "${1:-}" in
     -h | --help | help)
         node_help
         return 0
         ;;
     esac
-
-    # node 使用 Bash 数组和关联数组；交给 Bash 子进程执行。
-    if ! _clashctl_in_bash; then
-        _clashctl_run_in_bash clashnode "$@"
-        return
-    fi
 
     # 停机时仍允许撤销失效的两跳配置。
     if [ "${1:-}" = chain ]; then

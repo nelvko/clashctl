@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 
 clashtun() {
+    if ! _clashctl_in_bash; then
+        _clashctl_run_in_bash clashtun "$@"
+        return
+    fi
+
     case "${1:-}" in
     -h | --help)
         tun_help
         return 0
         ;;
     esac
-    if ! _clashctl_in_bash; then
-        _clashctl_run_in_bash clashtun "$@"
-        return
-    fi
     [ "$#" -le 1 ] || { _ui_error '用法: clashctl tun [on|off]'; return 1; }
     case "${1:-}" in
     on)

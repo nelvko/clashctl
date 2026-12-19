@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 
 clashstatus() {
+    # 服务探测和格式化统一交给 Bash，保留当前终端环境。
+    if ! _clashctl_in_bash; then
+        _clashctl_run_in_bash clashstatus "$@"
+        return
+    fi
+
     [ "$#" -le 1 ] || { _ui_fail '用法: clashctl status [--verbose | --help]'; return 1; }
     case "${1:-}" in
     -h | --help) status_help; return ;;
     '' | --verbose) ;;
     *) _ui_fail '用法: clashctl status [--verbose | --help]'; return 1 ;;
     esac
-
-    # 服务探测和格式化统一交给 Bash，保留当前终端环境。
-    if ! _clashctl_in_bash; then
-        _clashctl_run_in_bash clashstatus "$@"
-        return
-    fi
 
     local kernel_state state_label state_color rc pid='—' terminal_label
     local http_address socks_address kernel_label uptime_label='—' tun_label dashboard_url=''

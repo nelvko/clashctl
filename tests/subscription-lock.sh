@@ -198,6 +198,85 @@ for operation in add update; do
     printf 'original profile\n' >"$profile"
 done
 
+# 名称在等待锁期间被改名后，删除操作必须沿用发起时的存在性判断。
+# 这同时覆盖锁前快速失败和锁内再次复核，防止删除刚改名的新记录。
+race_home="$WORK_DIR/race-home"
+mkdir -p -- "$race_home/data/profiles"
+race_meta="$race_home/data/profiles.yaml"
+race_profile="$race_home/data/profiles/alpha.yaml"
+cat >"$race_meta" <<EOF
+use: ""
+profiles:
+  - name: alpha
+    path: $race_profile
+    url: https://fixture.invalid/race
+EOF
+printf 'proxies: []\n' >"$race_profile"
+race_script="$WORK_DIR/sub-race.sh"
+cat >"$race_script" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export CLASHCTL_HOME=$1
+. "$1/scripts/lib/common.sh"
+CLASH_DATA_DIR=$2/data
+CLASH_PROFILES_DIR=$CLASH_DATA_DIR/profiles
+CLASH_PROFILES_META=$CLASH_DATA_DIR/profiles.yaml
+CLASH_PROFILES_LOG=$CLASH_DATA_DIR/profiles.log
+CLASH_PROFILES_LOCK=$CLASH_DATA_DIR/profiles.lock
+CLASH_CONFIG_BASE=$CLASH_DATA_DIR/config.yaml
+CLASH_CONFIG_BASE_BAK=$CLASH_DATA_DIR/config.yaml.bak
+CLASH_CONFIG_RUNTIME=$CLASH_DATA_DIR/runtime.yaml
+CLASH_CONFIG_MIXIN=$CLASH_DATA_DIR/mixin.yaml
+CLASH_CONFIG_DEBUG=$CLASH_DATA_DIR/last-failed.yaml
+CLASH_CONFIG_DEBUG_RAW=$CLASH_DATA_DIR/last-failed.raw
+CLASHCTL_KERNEL=mihomo
+RACE_HOME=$2
+. "$1/scripts/cmd/sub.sh"
+mode=$3
+if [ "$mode" = rename ]; then
+    eval "$(declare -f _sub_rename_locked | sed '1s/_sub_rename_locked/_race_rename_locked/')"
+    _sub_rename_locked() {
+        : >"$RACE_HOME/data/rename-ready"
+        while [ ! -e "$RACE_HOME/data/rename-release" ]; do sleep 0.01; done
+        _race_rename_locked "$@"
+    }
+    _sub_rename alpha late
+else
+    _sub_del late
+fi
+EOF
+chmod 0700 -- "$race_script"
+race_release="$race_home/data"
+bash "$race_script" "$REPO_DIR" "$race_home" rename &
+race_rename_pid=$!
+wait_for_file "$race_release/rename-ready" "$race_rename_pid" 'rename race did not acquire lock'
+race_output="$WORK_DIR/race-delete.out"
+race_rc=0
+bash "$race_script" "$REPO_DIR" "$race_home" delete >"$race_output" 2>&1 &
+race_delete_pid=$!
+race_finished=0
+for ((attempt = 0; attempt < 100; attempt++)); do
+    if ! kill -0 "$race_delete_pid" 2>/dev/null; then
+        race_finished=1
+        break
+    fi
+    sleep 0.01
+done
+[ "$race_finished" -eq 1 ] || {
+    : >"$race_release/rename-release"
+    wait "$race_rename_pid" || true
+    wait "$race_delete_pid" || true
+    fail 'delete waited for a rename that created its target name'
+}
+race_rc=0
+wait "$race_delete_pid" || race_rc=$?
+[ "$race_rc" -eq 1 ] || fail 'delete changed result after a concurrent rename'
+grep -q '订阅不存在：late' "$race_output" || fail 'delete lost the pre-lock missing-name diagnostic'
+[ -f "$race_profile" ] || fail 'delete removed a profile created after it started'
+: >"$race_release/rename-release"
+wait "$race_rename_pid" || fail 'rename race failed'
+grep -q 'name: late' "$race_meta" || fail 'rename race did not publish its target name'
+
 # EXIT 清理必须保留正文状态；信号退出也应及时释放锁。
 rc=0
 _with_profiles_lock bash -c 'exit 42' || rc=$?

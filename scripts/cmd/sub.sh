@@ -8,18 +8,18 @@
 # ─────────────────────────────────────────────────────────────
 
 clashsub() {
+    # 订阅命令使用 Bash 数组及文件描述符语法；交给 Bash 子进程执行。
+    if ! _clashctl_in_bash; then
+        _clashctl_run_in_bash clashsub "$@"
+        return
+    fi
+
     case "${1:-}" in
     -h | --help)
         sub_help
         return 0
         ;;
     esac
-
-    # 订阅命令使用 Bash 数组及文件描述符语法；交给 Bash 子进程执行。
-    if ! _clashctl_in_bash; then
-        _clashctl_run_in_bash clashsub "$@"
-        return
-    fi
 
     local cmd=${1:-}
     [ $# -eq 0 ] || shift
@@ -671,6 +671,11 @@ EOF
         name=$(_sub_pick "请选择要删除的订阅：") || return 1
     }
 
+    _sub_has "$name" || {
+        _errorcat "订阅不存在：$name"
+        return 1
+    }
+
     _with_profiles_lock _sub_del_locked "$name"
 }
 
@@ -820,6 +825,11 @@ EOF
     local name=${1:-}
     [ -z "$name" ] && {
         name=$(_sub_pick "请选择要使用的订阅：") || return 1
+    }
+
+    _sub_has "$name" || {
+        _errorcat "订阅不存在：$name"
+        return 1
     }
 
     _with_profiles_lock _sub_use_locked "$name"

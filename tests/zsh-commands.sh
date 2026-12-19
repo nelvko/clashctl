@@ -186,6 +186,10 @@ for function in ["clashstart", "clashstop", "clashstatus", "clashui", "clashmixi
                  "clashsecret", "clashupgrade", "clashtun", "clashlog"]:
     run(f"PATH=/nonexistent; {function}; result=$?; PATH=$original_path; (exit $result)\n",
         expected=127, contains="未找到 Bash，请安装后重试")
+# 帮助也必须经过同一条 Bash 转发路径，避免 Zsh 直接调用 cat 或其他 Bash 语义。
+for command in ["node", "sub", "start", "stop", "status", "tun"]:
+    run(f"PATH=/nonexistent; clashctl {command} --help; result=$?; PATH=$original_path; (exit $result)\n",
+        expected=127, contains="未找到 Bash，请安装后重试")
 # 必须留在当前 Shell 的命令：off 只清理本 Shell 变量，PATH 清空也应成功。
 run("PATH=/nonexistent; clashctl off; result=$?; PATH=$original_path; (exit $result)\n",
     contains="当前终端代理已关闭")
