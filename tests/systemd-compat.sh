@@ -66,6 +66,13 @@ for service_manager in systemd systemd-user; do
     install_service || fail "$service_manager failed to install with an older systemctl"
     grep -Fqx "ExecStart=$BIN_KERNEL -d $CLASH_RESOURCES_DIR -f $CLASH_CONFIG_RUNTIME" "$target" ||
         fail "$service_manager rendered the wrong service command"
+    if [ "$service_manager" = systemd ]; then
+        if grep -q '^LimitNPROC=' "$target"; then fail 'system unit limited all processes of the service user'; fi
+        for setting in CapabilityBoundingSet AmbientCapabilities; do
+            grep -Eq "^${setting}=.*\bCAP_SYS_PTRACE\b" "$target" ||
+                fail "$setting dropped cross-user process matching"
+        done
+    fi
     grep -q daemon-reload "$CALLS" || fail "$service_manager did not reload after installation"
     [ "$(service_main_pid)" = 4242 ] || fail "$service_manager did not parse and validate MainPID"
     for PID_OUTPUT in 'MainPID=' 'MainPID=0' 'MainPID=1' 'MainPID=invalid' 'Unknown=4242'; do
