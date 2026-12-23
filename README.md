@@ -8,35 +8,18 @@
 </p>
 
 <p align="center">
-  <a href="https://www.star-history.com/nelvko/clashctl">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/badge?repo=nelvko/clashctl&type=rank&theme=dark" />
-      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/badge?repo=nelvko/clashctl&type=rank" />
-      <img alt="Star History Rank" src="https://api.star-history.com/badge?repo=nelvko/clashctl&type=rank" />
-    </picture>
-  </a>
-</p>
-
-<p align="center">
   <a href="https://github.com/nelvko/clashctl/actions/workflows/shell-tests.yml"><img alt="Shell tests" src="https://github.com/nelvko/clashctl/actions/workflows/shell-tests.yml/badge.svg" /></a>
   <img alt="Platform: Linux" src="https://img.shields.io/badge/platform-Linux-blue?logo=linux&amp;logoColor=white" />
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/nelvko/clashctl" /></a>
   <img alt="Language: Shell" src="https://img.shields.io/github/languages/top/nelvko/clashctl" />
   <a href="https://github.com/nelvko/clashctl/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/nelvko/clashctl" /></a>
-  <a href="https://deepwiki.com/nelvko/clashctl"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
-</p>
+  <a href="https://deepwiki.com/nelvko/clashctl"><img src="https://img.shields.io/badge/Ask-DeepWiki-0366D6" alt="Ask DeepWiki" /></a></p>
+
+<h3 align="center">
+  🚀 <a href="https://github.com/lazyclash/lazyclash">lazyclash</a> · 终端里的可视化 Mihomo 客户端 · <a href="https://lazyclash.pages.dev/#demo">交互演示 →</a>
+</h3>
 
 <table>
-  <tr>
-    <td width="180" align="center" valign="middle">
-      <a href="https://mtnapi.com/r/cvctl">
-        <img width="100" alt="千山算力" src="https://github.com/user-attachments/assets/6c2ca4ff-0fe7-4c14-a3ac-fe8225fa6c49" />
-      </a>
-    </td>
-    <td valign="middle">
-      <b><a href="https://mtnapi.com/r/cvctl">千山算力</a></b> 是一家稳定、低价的 AI 服务中转商，GPT 模型最低倍率 0.07x，支持最新生图模型 GPT 2.6，生图价格低至 0.05/张。每周四推出限时活动，不定期开展福利活动，每日签到领鸡蛋，支持开票。欢迎广大用户接入，<a href="https://mtnapi.com/register?aff=78G6G6YTQSP4">注册免费申请额度</a>。
-    </td>
-  </tr>
   <tr>
     <td width="180" align="center" valign="middle">
       <a href="https://get.sushi3.cloud/#/home?code=aHno9F9G">
